@@ -1,0 +1,39 @@
+# Byte-compiled / caches / virtualenvs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.venv_mac/
+venv/
+
+# PyInstaller build outputs & bundled binaries
+build/
+dist/
+*.spec
+bin/ffmpeg
+bin/ffmpeg.exe
+bin/sing-box
+bin/sing-box.exe
+bin/*.zip
+bin/*.tar.gz
+
+# CRITICAL: Never commit personal databases, encryption keys, sessions, cookies, or outputs
+storage/*.db
+storage/*.db-wal
+storage/*.db-shm
+storage/.secret.key
+storage/.mail_sessions.enc
+storage/singbox_config.json
+storage/profiles/*
+!storage/profiles/.gitkeep
+storage/characters/*
+!storage/characters/.gitkeep
+storage/outputs/*
+!storage/outputs/.gitkeep
+storage/sfx/*
+!storage/sfx/.gitkeep
+storage/hma_ovpn/*
+!storage/hma_ovpn/.gitkeep
+*.ovpn
+*.key
+*.enc

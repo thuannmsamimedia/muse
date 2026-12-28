@@ -1,0 +1,14 @@
+PySide6>=6.7.0
+pyinstaller>=6.10.0
+imageio-ffmpeg>=0.5.1
+edge-tts>=6.1.12
+sqlmodel>=0.0.22
+cryptography>=43.0.0,<=48.0.1
+curl_cffi>=0.7.0
+patchright>=1.49.0
+opencv-python>=4.10.0
+httpx[socks]>=0.27.0
+pyyaml>=6.0.2
+openpyxl>=3.1.5
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

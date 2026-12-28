@@ -1,0 +1,99 @@
+USE_MOCK_MUSE: false
+app:
+  host: 127.0.0.1
+  port: 8080
+  title: Muse Studio Pro
+  storage_dir: storage
+  output_dir: ''
+  bin_dir: bin
+muse:
+  use_mock_muse: false
+  base_url: https://muse.ai
+  mail_pickup_url: https://mail.412559.xyz
+  auto_login_on_startup: true
+  auto_login_headless: true
+  default_style_lock: cinematic lighting, consistent color grading, 24fps film look
+  request_timeout_sec: 60
+  poll_interval_sec: 2.0
+  mock_poll_cycles: 2
+  mock_delay_sec: 0.15
+  default_credits_per_account: 100
+  credits_per_job: 10
+  prefer_pure_noise_protocol: true
+  local_api_enabled: false
+  local_api_port: 8089
+  local_api_key: muse-studio-local
+vpn:
+  enabled: true
+  provider: any_vpn
+  require_sg_exit: false
+  block_vn_exit: true
+  enforce_mandatory_vpn: true
+  enforce_real_vpn_in_mock: false
+  singbox_bin: bin/sing-box
+  singbox_config_path: storage/singbox_config.json
+  socks_host: 127.0.0.1
+  socks_port: 18088
+  health_check_interval_sec: 30
+  ip_check_urls:
+  - https://ipwho.is/
+  - https://www.cloudflare.com/cdn-cgi/trace
+  - https://api.ip.sb/geoip
+  - https://ipinfo.io/json
+  outbound_profile_path: ''
+  hma_exe_path: ''
+  openvpn_bin: ''
+  hma_ovpn_dir: storage/hma_ovpn
+  hma_ovpn_username: ''
+  hma_ovpn_password_enc: ''
+  bind_hma_interface: false
+  rotate_ip_on_account_switch: false
+  ip_rotation_timeout_sec: 90
+scheduler:
+  max_concurrency: 12
+  account_strategy: round_robin
+  submit_jitter_min_sec: 3.0
+  submit_jitter_max_sec: 10.0
+  transient_retry_delays_sec:
+  - 10
+  - 30
+  - 60
+  max_transient_retries: 2
+  max_watchdog_retries: 2
+  watchdog_timeout_sec: 600
+  circuit_breaker_threshold: 3
+  quota_low_threshold_pct: 10.0
+video:
+  ffmpeg_bin: bin/ffmpeg
+  chain_tail_frames: 20
+  default_fps: 24
+  default_width: 1280
+  default_height: 720
+  crossfade_sec: 0.35
+  smart_anti_glitch_trim: true
+  auto_ducking_bgm: true
+  burn_karaoke_captions: true
+  prefer_nvenc: true
+  aspect_mode: '16:9'
+  watermark_logo_path: ''
+  watermark_position: top_right
+  intro_video_path: ''
+  outro_video_path: ''
+ai:
+  llm_provider: offline
+  llm_base_url: https://api.deepseek.com/v1
+  llm_model: deepseek-chat
+  llm_api_key: ''
+  tts_provider: edge_tts
+  default_voice: vi-VN-HoaiMyNeural
+  elevenlabs_api_key: ''
+  elevenlabs_voice_id: 21m00Tcm4TlvDq8ikWAM
+  lipsync_provider: auto
+  lipsync_api_key: ''
+  lipsync_api_url: https://queue.fal.run/fal-ai/latentsync
+  show_hardware_warning_on_startup: true
+telegram:
+  enabled: false
+  bot_token: ''
+  chat_id: ''
+  use_vpn_proxy: false
