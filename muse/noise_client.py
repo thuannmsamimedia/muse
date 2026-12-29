@@ -41,6 +41,7 @@ from muse import hatch_proto as pb
 from muse.errors import (
     MuseAuthError,
     MuseError,
+    MuseOutputError,
     MusePolicyError,
     MuseQuotaError,
     MuseTransientError,
@@ -995,13 +996,7 @@ class HatchNoiseConnection:
         self.last_used_monotonic = time.monotonic()
         node_id = str(uuid.uuid4())
 
-        # Fast-forward _scan_offset past any stale unread events before starting this task
         sub_resp = self._responses[self._subscribe_stream_id]
-        raw_now = bytes(sub_resp.body)
-        last_nl = raw_now.rfind(b"\n")
-        if last_nl >= self._scan_offset:
-            self._scan_offset = last_nl + 1
-
         items: list[dict[str, Any]] = []
         prepared_refs = await asyncio.to_thread(prepare_reference_attachments, list(reference_files or []))
         for data, mime, fname in prepared_refs:
@@ -1029,6 +1024,9 @@ class HatchNoiseConnection:
                 )
 
         items.append({"type": "text", "text": prompt})
+        # Ignore events left by an earlier turn, including events received while uploading references.
+        last_nl = sub_resp.body.rfind(b"\n")
+        self._scan_offset = max(self._scan_offset, last_nl + 1)
         sent = await self.request(
             "POST",
             "/chat/stream",
@@ -1042,6 +1040,9 @@ class HatchNoiseConnection:
         seen_seqs: set[Any] = set()
         text_parts: list[str] = []
         candidates: list[dict[str, Any]] = []
+        video_message_ids: set[str] = set()
+        deferred_presentations: dict[str, list[dict[str, Any]]] = {}
+        saw_uncorrelated_video = False
         presentation_ready = False
         done_payload: dict[str, Any] | None = None
         done_at: float | None = None
@@ -1081,7 +1082,20 @@ class HatchNoiseConnection:
 
                 ctx = payload.get("chat_context")
                 dev_id = str(ctx.get("device_id") or "") if isinstance(ctx, dict) else ""
+                message_id = ""
+                if expect == "video" and not dev_id:
+                    dev_id = str(payload.get("node_id") or "")
                 ours = dev_id == node_id
+                if expect == "video":
+                    message_id = str(payload.get("message_id") or "")
+                    if ours and message_id:
+                        video_message_ids.add(message_id)
+                        deferred = deferred_presentations.pop(message_id, [])
+                        if deferred:
+                            _collect_media_candidates(deferred, candidates)
+                            presentation_ready = True
+                    if not dev_id and message_id in video_message_ids:
+                        ours = True
 
                 if ev_name == "delta.text_append" and ours:
                     delta = str(payload.get("text") or "")
@@ -1089,19 +1103,26 @@ class HatchNoiseConnection:
                         text_parts.append(delta)
 
                 if ev_name in ("delta.presentation", "delta.message_done", "delta.tool_done", "delta.placeholder"):
-                    # Strict correlation: match our task's `node_id` whenever `device_id` is stamped on the event
-                    if not dev_id or ours:
+                    if ours or (expect != "video" and not dev_id):
                         before_cnt = len(candidates)
                         _collect_media_candidates(payload, candidates)
                         if ev_name == "delta.presentation" and len(candidates) > before_cnt:
                             presentation_ready = True
+                    elif expect == "video":
+                        unrelated: list[dict[str, Any]] = []
+                        _collect_media_candidates(payload, unrelated)
+                        videos = [res for res in unrelated if _resource_kind(res) == "video"]
+                        if videos:
+                            saw_uncorrelated_video = True
+                            if not dev_id and message_id and ev_name == "delta.presentation":
+                                deferred_presentations.setdefault(message_id, []).extend(videos)
 
                 if ev_name == "delta.message_done":
                     st = payload.get("status")
                     if ours and st not in (None, "completed"):
                         self._classify_text_failure("".join(text_parts) or f"Muse status={st}")
                         raise MuseTransientError(f"Muse kết thúc lượt tạo với trạng thái: {st}")
-                    if ours or (expect is not None and (presentation_ready or candidates)):
+                    if ours or (expect == "image" and (presentation_ready or candidates)):
                         done_payload = payload
                         done_at = time.monotonic()
 
@@ -1155,6 +1176,7 @@ class HatchNoiseConnection:
                             done_at is not None
                             and (time.monotonic() - done_at) >= 15.0
                             and not self._looks_like_in_progress_announcement(joined_txt)
+                            and not saw_uncorrelated_video
                         ):
                             raise MuseTransientError(
                                 f"Muse hoàn tất phản hồi chữ nhưng không trả tệp {expect}: {joined_txt[:180]}"
@@ -1163,6 +1185,11 @@ class HatchNoiseConnection:
         joined_timeout_txt = "".join(text_parts).strip()
         if joined_timeout_txt:
             self._classify_text_failure(joined_timeout_txt)
+        if saw_uncorrelated_video:
+            raise MuseOutputError(
+                "Muse trả về video nhưng không xác nhận video thuộc cảnh này. Bấm Chạy tiếp để tạo lại cảnh.",
+                error_code="UNMATCHED_MUSE_VIDEO",
+            )
         raise MuseTransientError(f"Quá thời gian chờ kênh Noise kết xuất {expect} ({int(timeout_sec)}s)")
 
     @staticmethod
@@ -1289,7 +1316,7 @@ class HatchNoisePool:
                         reference_files=reference_files,
                         timeout_sec=timeout_sec,
                     )
-                except (MusePolicyError, MuseQuotaError, MuseAuthError, ConfidentialVmUnsupportedError):
+                except (MusePolicyError, MuseQuotaError, MuseAuthError, MuseOutputError, ConfidentialVmUnsupportedError):
                     if not conn.is_alive:
                         self._conns.pop(account_id, None)
                     raise

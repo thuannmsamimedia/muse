@@ -56,6 +56,10 @@ class MuseTransientError(MuseError):
     """Temporary upstream 5xx, gateway timeout, or transient network interruption."""
 
 
+class MuseOutputError(MuseError):
+    """The current job did not return a verifiable video. Do not submit it again automatically."""
+
+
 _POLICY_KEYWORDS = (
     "policy",
     "nsfw",

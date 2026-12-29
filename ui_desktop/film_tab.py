@@ -38,6 +38,7 @@ class FilmTab(QWidget):
         self.drafts: dict[str, FilmDraft] = {}
         self._preparing: str | None = None
         self._merging: str | None = None
+        self._checked_masters: set[str] = set()
         self._merge_failed: set[str] = set()
         self._errors: dict[str, str] = {}
         self._table_state: tuple = ()
@@ -292,26 +293,33 @@ class FilmTab(QWidget):
             self.notify(str(error))
         self.refresh()
 
-    def _merge_finished(self, draft: FilmDraft, error: BaseException | None = None) -> None:
+    def _merge_finished(
+        self, draft: FilmDraft, error: BaseException | None = None, *, existing: bool = False,
+    ) -> None:
         self._merging = None
         if error is not None:
             self._merge_failed.add(draft.key)
-            self._errors[draft.key] = f"Lỗi ghép phim. {error}"
+            self._errors[draft.key] = str(error) if existing else f"Lỗi ghép phim. {error}"
         else:
-            self.notify(f"Đã ghép xong {draft.title}.")
+            self._checked_masters.add(draft.key)
+            if not existing:
+                self.notify(f"Đã ghép xong {draft.title}.")
         self.refresh()
 
     def refresh(self) -> None:
         draft = self._selected()
         self.create_button.setEnabled(not self._preparing and self.opening_path is not None)
         self.folder_button.setEnabled(draft is not None)
-        self.play_button.setEnabled(bool(draft and self.films.output(draft).is_file()))
         if draft is None:
+            self.play_button.setEnabled(False)
             self.status.setText("Chọn ảnh đầu tiên, nhập hành động nếu cần và đặt thời lượng.")
             self.resume_button.setEnabled(False)
             return
 
         self._maybe_merge()
+        has_master = self.films.output(draft).is_file()
+        can_play = has_master and draft.key in self._checked_masters and draft.key not in self._merge_failed
+        self.play_button.setEnabled(can_play)
         jobs = self.films.jobs(draft)
         by_scene = {job.scene_order: job for job in jobs}
         completed = sum(
@@ -322,8 +330,10 @@ class FilmTab(QWidget):
         errors = [job for job in jobs if job.status in {"failed", "paused", "policy_rejected"}]
         if message := self._errors.get(draft.key):
             state = message
-        elif self.films.output(draft).is_file():
+        elif can_play:
             state = f"Đã ghép phim {sum(draft.durations())} giây từ {draft.scene_count} clip Muse."
+        elif has_master:
+            state = "Đang kiểm tra bản phim đã ghép."
         elif self._merging == draft.key:
             state = f"Đủ {draft.scene_count} clip. Đang ghép phim…"
         elif errors:
@@ -344,11 +354,13 @@ class FilmTab(QWidget):
             state = f"Đã có {ready_images}/{total_images} ảnh. Bấm Chạy tiếp để xử lý tiếp."
         self.status.setText(state)
         self.resume_button.setEnabled(
-            not self._preparing and self._merging != draft.key and not self.films.output(draft).is_file()
+            not self._preparing and self._merging != draft.key and not can_play
             and (
-                not jobs or self.ctx.scheduler.state in {"stopped", "paused"}
-                or draft.key in self._merge_failed
-                or any(job.status in {"failed", "paused"} for job in errors)
+                draft.key in self._merge_failed
+                or (not has_master and (
+                    not jobs or self.ctx.scheduler.state in {"stopped", "paused"}
+                    or any(job.status in {"failed", "paused"} for job in errors)
+                ))
             )
         )
         plan = draft.plan["scenes"] if draft.plan else []
@@ -385,18 +397,23 @@ class FilmTab(QWidget):
         if self._merging is not None:
             return
         for draft in self.drafts.values():
-            if not draft.plan or draft.key in self._merge_failed or self.films.output(draft).is_file():
+            if not draft.plan or draft.key in self._merge_failed or self._preparing == draft.key:
                 continue
-            jobs = self.films.jobs(draft)
-            if len(jobs) != draft.scene_count or not all(
-                j.status == "done" and j.output_path and Path(j.output_path).is_file() for j in jobs
-            ):
-                continue
+            existing = self.films.output(draft).is_file()
+            if existing:
+                if draft.key in self._checked_masters:
+                    continue
+            else:
+                jobs = self.films.jobs(draft)
+                if len(jobs) != draft.scene_count or not all(
+                    j.status == "done" and j.output_path and Path(j.output_path).is_file() for j in jobs
+                ):
+                    continue
             self._merging = draft.key
             self.runner.submit(
                 self.films.merge(draft),
-                on_success=lambda _, item=draft: self._merge_finished(item),
-                on_error=lambda exc, item=draft: self._merge_finished(item, exc),
+                on_success=lambda _, item=draft, old=existing: self._merge_finished(item, existing=old),
+                on_error=lambda exc, item=draft, old=existing: self._merge_finished(item, exc, existing=old),
             )
             break
 
@@ -415,5 +432,5 @@ class FilmTab(QWidget):
             reveal_in_explorer(self.films.directory(draft))
 
     def _open_film(self) -> None:
-        if draft := self._selected():
+        if self.play_button.isEnabled() and (draft := self._selected()):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.films.output(draft))))

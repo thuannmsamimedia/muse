@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import text
 from sqlmodel import select
 
 from core.config import StudioConfig
@@ -22,6 +24,7 @@ from muse.errors import (
     MuseAuthError,
     MuseCaptchaError,
     MuseError,
+    MuseOutputError,
     MusePolicyError,
     MuseQuotaError,
     MuseTransientError,
@@ -514,6 +517,17 @@ class JobScheduler:
                 await self._check_project_batch_completion(job.project_name)
                 return True
 
+            except MuseOutputError as output_err:
+                self._update_job(
+                    job_id,
+                    status="failed",
+                    remote_task_id=None,
+                    media_sha256=None,
+                    output_path=None,
+                    error_log=str(output_err),
+                )
+                return True
+
             except MusePolicyError as pol_err:
                 # CRITICAL RULE: Mark policy_rejected immediately; FORBID rotating to other accounts!
                 logger.error(
@@ -847,6 +861,11 @@ class JobScheduler:
                 status_res = st
                 break
             if st.status == "failed":
+                if st.error_code == "STAGED_VIDEO_NOT_FOUND":
+                    raise MuseOutputError(
+                        st.error_message or "Không có tệp video khớp mã tác vụ Muse.",
+                        error_code=st.error_code,
+                    )
                 raise MuseTransientError(
                     st.error_message or f"Task {remote_task_id} reported server-side failure"
                 )
@@ -906,18 +925,33 @@ class JobScheduler:
         assert status_res is not None and status_res.download_url is not None
         self._update_job(job_id, status="downloading")
         safe_proj = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in self._get_job_project(job_id))
+        scene_order = self._get_job_scene_order(job_id)
         dest = (
             self.config.outputs_dir
             / safe_proj
-            / f"scene_{self._get_job_scene_order(job_id):03d}_job{job_id}.mp4"
+            / f"scene_{scene_order:03d}_job{job_id}.mp4"
         )
-        saved = await self.client.download_video(
-            account,
-            status_res.download_url,
-            dest,
-            label=f"{safe_proj} | Scene {self._get_job_scene_order(job_id)}",
-        )
-        saved, qa_score = await self._postprocess_completed_clip(job_id, account, saved)
+        pending = dest.with_suffix(".pending.mp4")
+        live = not self.config.use_mock_muse and not status_res.download_url.startswith("mock://")
+        try:
+            saved = await self.client.download_video(
+                account,
+                status_res.download_url,
+                pending,
+                label=f"{safe_proj} | Scene {scene_order}",
+                retain_staging=live,
+            )
+            if live:
+                fingerprint = await asyncio.to_thread(self._video_fingerprint, saved)
+                await asyncio.to_thread(self._claim_video_fingerprint, job_id, fingerprint)
+            saved.replace(dest)
+        except MuseOutputError:
+            if live:
+                self.client.discard_staged_video(status_res.download_url)
+            raise
+        finally:
+            pending.unlink(missing_ok=True)
+        saved, qa_score = await self._postprocess_completed_clip(job_id, account, dest)
         self._update_job(
             job_id,
             status="done",
@@ -925,8 +959,55 @@ class JobScheduler:
             qa_score=qa_score,
             error_log=None,
         )
+        if live:
+            self.client.discard_staged_video(status_res.download_url)
         logger.info("Job #%d completed (QA=%.1f) -> %s", job_id, qa_score, saved)
         return saved
+
+    @staticmethod
+    def _video_fingerprint(path: Path) -> tuple[int, str]:
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            return size, hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def _claim_video_fingerprint(self, job_id: int, fingerprint: tuple[int, str]) -> None:
+        size, digest = fingerprint
+        with self.db.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            current = session.get(Job, job_id)
+            if current is None:
+                raise MuseOutputError("Cảnh đã bị xóa trong lúc tải video.")
+            duplicate = session.exec(select(Job).where(
+                Job.id != job_id,
+                Job.media_sha256 == digest,
+                Job.status.in_(("done", "submitted", "downloading")),
+            )).first()
+            if duplicate is None:
+                # Older rows predate the fingerprint. Check their saved clips of the same size.
+                candidates = session.exec(select(Job).where(
+                    Job.id != job_id, Job.media_sha256.is_(None), Job.status == "done",
+                    Job.output_path.is_not(None),
+                )).all()
+                for item in candidates:
+                    candidate = Path(item.output_path)
+                    try:
+                        if candidate.stat().st_size != size:
+                            continue
+                        with candidate.open("rb") as stream:
+                            matches = hashlib.file_digest(stream, "sha256").hexdigest() == digest
+                    except OSError:
+                        continue
+                    if matches:
+                        duplicate = item
+                        break
+            if duplicate is not None:
+                raise MuseOutputError(
+                    f"Muse trả lại video trùng từng byte với cảnh {duplicate.scene_order:02d} "
+                    f"của dự án {duplicate.project_name}. Bấm Chạy tiếp để tạo lại cảnh.",
+                    error_code="DUPLICATE_MUSE_VIDEO",
+                )
+            current.media_sha256 = digest
+            session.commit()
 
     async def _postprocess_completed_clip(
         self,
@@ -976,6 +1057,9 @@ class JobScheduler:
                                 cand_dest,
                                 label=f"{job.project_name} | S{job.scene_order} Take {take_idx}",
                             )
+                            fingerprint = None
+                            if not self.config.use_mock_muse and not st.download_url.startswith("mock://"):
+                                fingerprint = await asyncio.to_thread(self._video_fingerprint, cand_dest)
                             if self.video_ops is not None and self.config.video.smart_anti_glitch_trim:
                                 await self.video_ops.smart_trim_tail_glitch(cand_dest)
                             sc = (await asyncio.to_thread(score_video_take, cand_dest, ref_img)).total_score
@@ -988,6 +1072,8 @@ class JobScheduler:
                                 best_qa,
                             )
                             if sc > best_qa:
+                                if fingerprint is not None:
+                                    await asyncio.to_thread(self._claim_video_fingerprint, job_id, fingerprint)
                                 best_qa = sc
                                 best_clip = cand_dest
                             break

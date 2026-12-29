@@ -29,6 +29,7 @@ from muse.errors import (
     MuseAuthError,
     MuseCaptchaError,
     MuseError,
+    MuseOutputError,
     MusePolicyError,
     MuseQuotaError,
     MuseTransientError,
@@ -1025,37 +1026,14 @@ class MuseClient:
         )
 
         async with self._patchright_sem, self.auth.get_profile_lock(account.id):
-            captured_mp4_bodies: list[bytes] = []
-            capture_armed = False
-
             async with async_playwright() as pw:
                 context = await pw.chromium.launch_persistent_context(**ctx_opts)
                 try:
                     await self._inject_stored_cookies_if_missing(context, account, base_url)
                     page = context.pages[0] if context.pages else await context.new_page()
 
-                    async def _on_response(resp: Any) -> None:
-                        if not capture_armed:
-                            return
-                        try:
-                            ct = (resp.headers.get("content-type") or "").lower()
-                            if "video/mp4" in ct or resp.url.endswith(".mp4"):
-                                body = await resp.body()
-                                if len(body) > 50_000:
-                                    captured_mp4_bodies.append(body)
-                        except Exception:
-                            pass
-
-                    page.on("response", _on_response)
-
                     await page.goto(f"{base_url}/", wait_until="domcontentloaded", timeout=60000)
                     composer = await self._ensure_live_composer_ready(context, page, account)
-
-                    # Snapshot existing video wrappers & chat text tail before submitting
-                    wrappers_loc = page.locator('[data-hatch-video-wrapper="true"]')
-                    prev_wrapper_count = await wrappers_loc.count()
-                    prev_body_text = await page.inner_text("body")
-                    prev_tail_anchor = prev_body_text[-160:] if len(prev_body_text) > 160 else prev_body_text
 
                     # Attach reference images if any (i2v / chain / char_ref)
                     if attachment_files:
@@ -1065,8 +1043,13 @@ class MuseClient:
                         await file_input.set_input_files(attachment_files)
                         await page.wait_for_timeout(3000)
 
+                    wrappers_loc = page.locator('[data-hatch-video-wrapper="true"]')
+                    prev_wrapper_count = await wrappers_loc.count()
+                    last_old_card = await wrappers_loc.last.element_handle() if prev_wrapper_count else None
+                    prev_body_text = await page.inner_text("body")
+                    prev_tail_anchor = prev_body_text[-160:]
+
                     # Type/fill video prompt & send
-                    capture_armed = True
                     await composer.click()
                     await composer.fill(compose_prompt)
                     await page.wait_for_timeout(450)
@@ -1100,20 +1083,24 @@ class MuseClient:
                         await page.wait_for_timeout(2500)
 
                         cur_count = await wrappers_loc.count()
-                        if cur_count > prev_wrapper_count:
-                            await page.wait_for_timeout(1200)
-                            target_card = wrappers_loc.nth(cur_count - 1)
+                        target_card = wrappers_loc.nth(cur_count - 1) if cur_count > prev_wrapper_count else None
+                        if target_card is not None and last_old_card is not None:
+                            appended = await target_card.evaluate(
+                                """(card, previous) => previous.isConnected && Boolean(
+                                    previous.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING
+                                )""",
+                                last_old_card,
+                            )
+                            if not appended:
+                                target_card = None
+                        if target_card is not None:
                             card_label = (await target_card.get_attribute("aria-label")) or f"video_{cur_count}"
                             logger.info(
                                 "[Live Muse] Phát hiện video mới trên %s: %s -> đang trích xuất MP4...",
                                 account.email,
                                 card_label,
                             )
-                            raw_mp4_bytes = await self._extract_mp4_from_video_card(
-                                page,
-                                target_card,
-                                captured_mp4_bodies,
-                            )
+                            raw_mp4_bytes = await self._extract_mp4_from_video_card(page, target_card)
                             break
 
                         # Inspect newly appended assistant reply text for policy refusal or quota limit
@@ -1257,22 +1244,12 @@ class MuseClient:
                 download_url=f"{STAGED_VIDEO_PREFIX}{staged_mp4.resolve()}",
             )
 
-        # Crash-resume fallback: recover most recent video directly from the account's live Muse.ai chat history
-        recovered = await self._recover_latest_video_from_chat(account, staged_mp4)
-        if recovered:
-            return TaskStatusResult(
-                remote_task_id=remote_task_id,
-                status="succeeded",
-                progress=100,
-                download_url=f"{STAGED_VIDEO_PREFIX}{staged_mp4.resolve()}",
-            )
-
         return TaskStatusResult(
             remote_task_id=remote_task_id,
             status="failed",
             progress=0,
             error_code="STAGED_VIDEO_NOT_FOUND",
-            error_message=f"Không tìm thấy video {remote_task_id} trên phiên Muse.ai của {account.email}",
+            error_message=f"Thiếu tệp video đã lưu cho tác vụ {remote_task_id}. Bấm Chạy tiếp để tạo lại cảnh.",
         )
 
     async def fetch_recent_tasks(
@@ -1348,6 +1325,7 @@ class MuseClient:
         dest_path: str | Path,
         *,
         label: str = "",
+        retain_staging: bool = False,
     ) -> Path:
         await self.vpn.ensure_safe_exit(account=account)
         target = Path(dest_path)
@@ -1372,16 +1350,21 @@ class MuseClient:
 
         if download_url.startswith(STAGED_VIDEO_PREFIX):
             staged_path = Path(download_url[len(STAGED_VIDEO_PREFIX) :])
-            if not staged_path.is_file():
-                raise MuseTransientError(f"Tệp video tạm không tồn tại: {staged_path}")
             tmp_target = target.with_suffix(".part")
-            await asyncio.to_thread(shutil.copy2, staged_path, tmp_target)
-            tmp_target.replace(target)
             try:
-                staged_path.unlink(missing_ok=True)
-                staged_path.with_suffix(".json").unlink(missing_ok=True)
-            except Exception:
-                pass
+                await asyncio.to_thread(shutil.copy2, staged_path, tmp_target)
+                tmp_target.replace(target)
+            except FileNotFoundError as exc:
+                if not staged_path.is_file():
+                    raise MuseOutputError(
+                        "Tệp video tạm của cảnh không còn. Bấm Chạy tiếp để tạo lại cảnh.",
+                        error_code="STAGED_VIDEO_NOT_FOUND",
+                    ) from exc
+                raise
+            finally:
+                tmp_target.unlink(missing_ok=True)
+            if not retain_staging:
+                self.discard_staged_video(download_url)
             return target
 
         proxy_url = self.vpn.resolve_account_proxy_url(account)
@@ -1403,6 +1386,15 @@ class MuseClient:
             if tmp_target.exists():
                 tmp_target.unlink(missing_ok=True)
             raise classify_transport_exception(exc) from exc
+
+    def discard_staged_video(self, download_url: str) -> None:
+        if download_url.startswith(STAGED_VIDEO_PREFIX):
+            staged_path = Path(download_url[len(STAGED_VIDEO_PREFIX) :])
+            for path in (staged_path, staged_path.with_suffix(".json")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Không dọn được tệp video tạm %s: %s", path.name, exc)
 
     # ------------------------------------------------------------------
     # Live Patchright DOM & Blob Extraction Helpers
@@ -1485,40 +1477,44 @@ class MuseClient:
         self,
         page: Any,
         card_locator: Any,
-        captured_mp4_bodies: list[bytes],
     ) -> bytes:
-        await card_locator.scroll_into_view_if_needed()
-        await card_locator.click(timeout=10000)
-
-        vid_loc = page.locator("video:not([data-hatch-avatar-layer])")
-        await vid_loc.first.wait_for(state="attached", timeout=20000)
-
-        # Wait until `<video>` populates a valid `currentSrc` / `src`
-        for _ in range(25):
-            ready = await page.evaluate(
-                """() => {
-                    const vids = Array.from(document.querySelectorAll('video:not([data-hatch-avatar-layer])'));
-                    const v = vids[vids.length - 1];
-                    if (!v) return false;
-                    const s = v.currentSrc || v.src || '';
-                    return Boolean(s && (v.readyState >= 1 || s.startsWith('blob:') || s.startsWith('http')));
-                }"""
+        selector = "video:not([data-hatch-avatar-layer])"
+        error = "Không đọc được video từ thẻ Muse vừa tạo. Bấm Chạy tiếp để tạo lại cảnh."
+        try:
+            await card_locator.scroll_into_view_if_needed()
+            old_sources = await page.locator(selector).evaluate_all(
+                "videos => videos.map(video => video.currentSrc || video.src).filter(Boolean)"
             )
-            if ready:
-                break
-            await page.wait_for_timeout(800)
+            await card_locator.click(timeout=10000)
 
-        last_err = ""
-        for _ in range(4):
-            try:
-                b64_data = await page.evaluate(
-                    """async () => {
-                        const vids = Array.from(document.querySelectorAll('video:not([data-hatch-avatar-layer])'));
-                        const target = vids[vids.length - 1];
-                        if (!target) return null;
-                        const s = target.currentSrc || target.src;
-                        if (!s) return null;
-                        const resp = await fetch(s);
+            for _ in range(25):
+                source = await card_locator.evaluate(
+                    """(card, { selector, oldSources }) => {
+                        const getSource = video => video.currentSrc || video.src;
+                        const inCard = new Set(Array.from(card.querySelectorAll(selector), getSource).filter(Boolean));
+                        if (inCard.size === 1) return inCard.values().next().value;
+                        if (inCard.size > 1) return null;
+                        const newSources = new Set(Array.from(document.querySelectorAll(selector))
+                            .filter(video => video.getClientRects().length > 0)
+                            .map(getSource)
+                            .filter(src => src && !oldSources.includes(src)));
+                        return newSources.size === 1 ? newSources.values().next().value : null;
+                    }""",
+                    {"selector": selector, "oldSources": old_sources},
+                )
+                if source:
+                    break
+                await page.wait_for_timeout(800)
+            if not source:
+                raise MuseOutputError(error)
+
+            for attempt in range(4):
+                if attempt:
+                    await page.wait_for_timeout(1200)
+                try:
+                    b64_data = await page.evaluate(
+                        """async source => {
+                        const resp = await fetch(source);
                         if (!resp.ok) throw new Error('HTTP ' + resp.status);
                         const buf = await resp.arrayBuffer();
                         const bytes = new Uint8Array(buf);
@@ -1529,78 +1525,20 @@ class MuseClient:
                             parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
                         }
                         return btoa(parts.join(''));
-                    }"""
-                )
-                if b64_data:
-                    decoded = base64.b64decode(b64_data)
-                    if len(decoded) > 20_000:
-                        return decoded
-            except Exception as exc:
-                last_err = str(exc)
-            await page.wait_for_timeout(1200)
-
-        if captured_mp4_bodies:
-            largest = max(captured_mp4_bodies, key=len)
-            if len(largest) > 20_000:
-                return largest
-
-        raise MuseTransientError(f"Không trích xuất được luồng MP4 từ thẻ video Muse.ai ({last_err})")
-
-    async def _recover_latest_video_from_chat(self, account: Account, dest_mp4: Path) -> bool:
-        """Crash-recovery helper: open account's Muse.ai thread and grab the most recent generated MP4."""
-        from patchright.async_api import async_playwright
-
-        profile_dir = self.auth.ensure_account_profile_dir(account)
-        ctx_opts = self.vpn.build_patchright_context_options(
-            profile_dir=profile_dir,
-            account=account,
-            headless=True,
-        )
-        base_url = self.config.muse.base_url.rstrip("/")
-
-        async with self._patchright_sem, self.auth.get_profile_lock(account.id):
-            captured: list[bytes] = []
-            async with async_playwright() as pw:
-                context = await pw.chromium.launch_persistent_context(**ctx_opts)
-                try:
-                    await self._inject_stored_cookies_if_missing(context, account, base_url)
-                    page = context.pages[0] if context.pages else await context.new_page()
-
-                    async def _on_resp(resp: Any) -> None:
-                        try:
-                            ct = (resp.headers.get("content-type") or "").lower()
-                            if "video/mp4" in ct or resp.url.endswith(".mp4"):
-                                b = await resp.body()
-                                if len(b) > 50_000:
-                                    captured.append(b)
-                        except Exception:
-                            pass
-
-                    page.on("response", _on_resp)
-                    await page.goto(f"{base_url}/", wait_until="domcontentloaded", timeout=60000)
-                    await self._ensure_live_composer_ready(context, page, account)
-
-                    wrappers = page.locator('[data-hatch-video-wrapper="true"]')
-                    cnt = await wrappers.count()
-                    if cnt <= 0:
-                        return False
-                    mp4_bytes = await self._extract_mp4_from_video_card(
-                        page,
-                        wrappers.nth(cnt - 1),
-                        captured,
+                        }""",
+                        source,
                     )
-                    tmp = dest_mp4.with_suffix(".part")
-                    tmp.write_bytes(mp4_bytes)
-                    tmp.replace(dest_mp4)
-                    return True
-                except Exception as exc:
-                    logger.warning("Chat video recovery failed on %s: %s", account.email, exc)
-                    return False
-                finally:
-                    try:
-                        await context.close()
-                    except Exception:
-                        pass
+                except Exception:
+                    if attempt == 3:
+                        raise
+                    continue
+                if b64_data:
+                    return base64.b64decode(b64_data)
+            raise MuseOutputError(error)
+        except MuseOutputError:
+            raise
+        except Exception as exc:
+            raise MuseOutputError(error) from exc
 
     @staticmethod
     def _resolve_request_attachment_files(request: VideoSubmitRequest) -> list[str]:

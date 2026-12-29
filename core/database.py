@@ -123,6 +123,7 @@ class Job(SQLModel, table=True):
     )  # queued | uploading | submitted | downloading | done | failed | policy_rejected | paused
     retry_count: int = Field(default=0)
     output_path: Optional[str] = None
+    media_sha256: Optional[str] = None
     error_log: Optional[str] = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -146,6 +147,7 @@ _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("asset_kind", "TEXT NOT NULL DEFAULT 'character'"),
     ],
     "job": [
+        ("media_sha256", "TEXT"),
         ("extra_ingredient_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("storyboard_path", "TEXT"),
         ("narration_text", "TEXT"),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -142,7 +143,7 @@ class MuseFilm:
             jobs = self.jobs(draft)
             if jobs:
                 if retry:
-                    self._retry_failed(draft)
+                    await asyncio.to_thread(self._retry_failed, draft, jobs)
             else:
                 directory = self.directory(draft)
                 lock_images = [directory / name for name in draft.lock_images]
@@ -245,8 +246,52 @@ class MuseFilm:
                 ))
             session.commit()
 
-    def _retry_failed(self, draft: FilmDraft) -> None:
+    @staticmethod
+    def _duplicate_clips(jobs: list[Job]) -> list[tuple[Job, Job]]:
+        by_size: dict[int, list[Job]] = defaultdict(list)
+        for job in jobs:
+            if job.status != "done" or not job.output_path:
+                continue
+            try:
+                by_size[Path(job.output_path).stat().st_size].append(job)
+            except OSError:
+                continue
+
+        duplicates: list[tuple[Job, Job]] = []
+        for group in by_size.values():
+            if len(group) < 2:
+                continue
+            originals: dict[str, Job] = {}
+            for job in sorted(group, key=lambda item: (item.updated_at, item.scene_order)):
+                try:
+                    with Path(job.output_path).open("rb") as clip:
+                        digest = hashlib.file_digest(clip, "sha256").hexdigest()
+                except OSError:
+                    continue
+                original = originals.setdefault(digest, job)
+                if original is not job:
+                    duplicates.append((job, original))
+        return duplicates
+
+    def _retry_failed(self, draft: FilmDraft, jobs: list[Job]) -> None:
+        duplicates = self._duplicate_clips(jobs)
         with self.ctx.db.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            queued_duplicates = False
+            for duplicate, _ in duplicates:
+                job = session.get(Job, duplicate.id)
+                if job is None or job.status != "done" or job.updated_at != duplicate.updated_at:
+                    continue
+                job.status = "queued"
+                job.remote_task_id = None
+                job.assigned_account_id = None
+                job.output_path = None
+                job.media_sha256 = None
+                job.qa_score = None
+                job.retry_count = 0
+                job.error_log = None
+                job.updated_at = utc_now()
+                queued_duplicates = True
             failed = session.exec(select(Job).where(
                 Job.project_name == draft.key, Job.status.in_(("failed", "paused")),
             )).all()
@@ -257,14 +302,31 @@ class MuseFilm:
                 job.retry_count = 0
                 job.error_log = None
                 job.updated_at = utc_now()
-            session.commit()
+            master = self.output(draft)
+            previous = None
+            if queued_duplicates and master.is_file():
+                previous = master.with_name(f"{master.stem}_previous_{uuid4().hex[:8]}.mp4")
+                master.rename(previous)
+            try:
+                session.commit()
+            except Exception:
+                if previous is not None and not master.exists():
+                    previous.rename(master)
+                raise
 
     async def merge(self, draft: FilmDraft) -> Path:
         async with self._locks[draft.key]:
             target = self.output(draft)
+            jobs = self.jobs(draft)
+            duplicates = await asyncio.to_thread(self._duplicate_clips, jobs)
+            if duplicates:
+                duplicate, original = duplicates[0]
+                raise RuntimeError(
+                    f"Video cảnh {duplicate.scene_order:02d} trùng cảnh {original.scene_order:02d}. "
+                    "Bấm Chạy tiếp để tạo lại các cảnh trùng."
+                )
             if target.is_file() and target.stat().st_size > 0:
                 return target
-            jobs = self.jobs(draft)
             if (
                 [job.scene_order for job in jobs] != list(range(1, draft.scene_count + 1))
                 or any(

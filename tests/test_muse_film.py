@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
 import pytest
 
 from core.context import StudioContext
-from core.database import Account, Job
-from engine.muse_film import MuseFilm
+from core.database import Account, Job, utc_now
+from engine.muse_film import FilmDraft, MuseFilm
 from muse.errors import MuseTransientError
 
 
@@ -116,3 +118,51 @@ async def test_film_resumes_images_and_renders_only_its_own_scenes(tmp_path: Pat
         assert ctx.video_ops.probe_clip(final).duration_sec == pytest.approx(20, abs=0.08)
     finally:
         await ctx.shutdown()
+
+
+@pytest.mark.parametrize("existing_master", [False, True])
+async def test_film_resume_queues_legacy_duplicates_before_merging(
+    tmp_path: Path, monkeypatch, existing_master: bool,
+) -> None:
+    ctx = StudioContext(tmp_path / "config.yaml")
+    ctx.db.init_db()
+    start = Mock()
+    monkeypatch.setattr(ctx.scheduler, "start", start)
+    films = MuseFilm(ctx)
+    draft = FilmDraft("film", "Film", "", 3, "16:9", [], "opening.png")
+    directory = films.directory(draft)
+    directory.mkdir(parents=True, exist_ok=True)
+    master = films.output(draft)
+    if existing_master:
+        master.write_bytes(b"old master")
+    now = utc_now()
+    try:
+        with ctx.db.session() as session:
+            for scene, content in enumerate((b"original", b"distinct", b"original"), 1):
+                clip = directory / f"scene_{scene}.mp4"
+                clip.write_bytes(content)
+                session.add(Job(
+                    project_name=draft.key, scene_order=scene, prompt=f"Prompt {scene}",
+                    status="done", output_path=str(clip), remote_task_id=f"muse_live_{scene}",
+                    updated_at=now + timedelta(seconds=scene),
+                ))
+            session.commit()
+
+        with pytest.raises(RuntimeError, match="cảnh 03 trùng cảnh 01"):
+            await films.merge(draft)
+        assert master.exists() == existing_master
+
+        await films.run(draft, retry=True)
+        first, second, third = films.jobs(draft)
+        assert first.status == second.status == "done"
+        assert third.status == "queued" and third.output_path is None and third.remote_task_id is None
+        assert third.prompt == "Prompt 3"
+        assert (directory / "scene_3.mp4").read_bytes() == b"original"
+        assert not master.exists()
+        backups = list(directory.glob("film_master_previous_*.mp4"))
+        assert len(backups) == int(existing_master)
+        if existing_master:
+            assert backups[0].read_bytes() == b"old master"
+        start.assert_called_once_with(project_name=draft.key)
+    finally:
+        ctx.db.dispose()

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 import time
 import zipfile
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import cv2
 import httpx
@@ -13,14 +16,14 @@ import pytest
 from core.context import StudioContext
 from core.database import Account, Job, ensure_utc, utc_now
 from engine.importers import bulk_import_accounts_text, import_jobs_from_tabular_bytes
-from muse import hatch_proto as pb
+from muse import hatch_proto as pb, noise_client
 from muse.auth import MuseAuthManager, SessionCredentials
 from muse.client import (
     parse_human_weekly_reset,
     parse_subscription_rsc_payload,
     parse_usage_dialog_text,
 )
-from muse.errors import MusePolicyError, MuseQuotaError
+from muse.errors import MuseOutputError, MusePolicyError, MuseQuotaError
 from muse.noise_client import (
     HatchNoiseConnection,
     _dh,
@@ -36,6 +39,47 @@ from muse.prompts_core import (
 )
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_live_video_requires_a_resource_linked_to_the_current_turn(monkeypatch, linked) -> None:
+    now = 0.0
+    monkeypatch.setattr(noise_client, "time", SimpleNamespace(monotonic=lambda: now))
+    connection = HatchNoiseConnection({}, "")
+    stream = SimpleNamespace(body=bytearray())
+    connection._subscribe_stream_id = 1
+    connection._responses[1] = stream
+    download = AsyncMock(return_value=b"current video")
+    monkeypatch.setattr(connection, "download_sandbox_bytes", download)
+
+    def emit(event, payload):
+        stream.body.extend(json.dumps({"event": event, "payload": payload}).encode() + b"\n")
+
+    async def submit(_method, _path, body, **kwargs):
+        emit("delta.presentation", {"path": "workspace/old.mp4"})
+        emit("delta.presentation", {"message_id": "old", "path": "workspace/other.mp4",
+                                    "chat_context": {"device_id": "previous-turn"}})
+        if linked:
+            emit("delta.presentation", {"message_id": "current", "path": "workspace/current.mp4"})
+        emit("delta.message_done", {"message_id": "current", "status": "completed",
+                                    "chat_context": {"device_id": body["node_id"]}})
+        return SimpleNamespace(status=200)
+
+    async def wait(*args):
+        nonlocal now
+        now += 30
+
+    monkeypatch.setattr(connection, "request", submit)
+    monkeypatch.setattr(connection, "_wait_update", wait)
+    if linked:
+        result = await connection.execute_turn("Render this scene", timeout_sec=20)
+        assert result["data"] == b"current video"
+        assert download.await_args.args[0]["path"] == "sandbox://workspace/current.mp4"
+    else:
+        with pytest.raises(MuseOutputError) as exc:
+            await connection.execute_turn("Render this scene", timeout_sec=20)
+        assert exc.value.error_code == "UNMATCHED_MUSE_VIDEO"
+        download.assert_not_awaited()
 
 
 def test_hatch_proto_pure_python_wire_roundtrip_and_noise_xx_handshake() -> None:

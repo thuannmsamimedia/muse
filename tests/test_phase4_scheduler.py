@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from sqlmodel import select
 
@@ -10,7 +12,7 @@ from core.crypto import CryptoManager
 from core.database import Account, Database, Job, utc_now
 from core.notifier import TelegramNotifier
 from core.vpn_manager import VpnManager
-from engine.account_pool import AccountPool
+from engine.account_pool import AccountLease, AccountPool
 from engine.scheduler import JobScheduler
 from muse.auth import MuseAuthManager
 from muse.client import MuseClient
@@ -46,6 +48,54 @@ def _build_stack(tmp_path: Path):
         notifier=notifier,
     )
     return cfg, db, crypto, vpn, auth, client, notifier, pool, scheduler
+
+
+async def test_real_staged_jobs_reject_duplicates_and_missing_files(tmp_path: Path, monkeypatch) -> None:
+    cfg, db, _, vpn, _, client, _, pool, scheduler = _build_stack(tmp_path)
+    cfg.use_mock_muse = False
+    monkeypatch.setattr(vpn, "ensure_safe_exit", AsyncMock())
+    submit = AsyncMock()
+    monkeypatch.setattr(client, "submit_video_job", submit)
+    payload = b"video" * 10_000
+    staging = client._staging_dir()
+
+    async def postprocess(job_id, account, clip):
+        assert (staging / "muse_live_first.mp4").is_file()
+        return clip, 80.0
+
+    monkeypatch.setattr(scheduler, "_postprocess_completed_clip", postprocess)
+    try:
+        with db.session() as session:
+            account = Account(email="live@example.test")
+            session.add(account)
+            session.commit()
+            jobs = [
+                Job(project_name="Film", scene_order=order, prompt=str(order), status="submitted",
+                    assigned_account_id=account.id, remote_task_id=f"muse_live_{suffix}")
+                for order, suffix in enumerate(("first", "duplicate", "missing"), 1)
+            ]
+            session.add_all(jobs)
+            session.commit()
+        for job in jobs[:2]:
+            (staging / f"{job.remote_task_id}.mp4").write_bytes(payload)
+            (staging / f"{job.remote_task_id}.json").write_text("{}", encoding="utf-8")
+
+        lease = AccountLease(pool, account, asyncio.Lock())
+        for job in jobs:
+            assert await scheduler._run_single_attempt(job.id, lease, is_resume=True)
+
+        with db.session() as session:
+            first, duplicate, missing = session.exec(select(Job).order_by(Job.scene_order)).all()
+        assert first.status == "done" and first.media_sha256
+        assert Path(first.output_path).read_bytes() == payload
+        assert duplicate.status == "failed" and "trùng từng byte" in duplicate.error_log
+        assert missing.status == "failed" and "Thiếu tệp video" in missing.error_log
+        assert all(job.output_path is None and job.remote_task_id is None for job in (duplicate, missing))
+        assert not list(staging.iterdir())
+        assert list(Path(first.output_path).parent.glob("*.mp4")) == [Path(first.output_path)]
+        submit.assert_not_awaited()
+    finally:
+        db.dispose()
 
 
 async def test_drain_first_and_auto_failover_when_quota_exhausted(tmp_path: Path) -> None:
