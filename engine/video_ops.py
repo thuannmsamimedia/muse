@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -898,12 +899,18 @@ class VideoOps:
         auto_duck_bgm: bool = False,
         transition_style: str = "fade",
         color_grade: str = "bt709_clean",
+        clip_durations_sec: list[int] | None = None,
     ) -> Path:
         if not clip_paths:
             raise ValueError("clip_paths cannot be empty")
 
         ffmpeg_exe = self.resolve_ffmpeg_bin()
         probes = await asyncio.to_thread(lambda: [self.probe_clip(p) for p in clip_paths])
+        if clip_durations_sec is not None and (
+            len(clip_durations_sec) != len(probes) or any(seconds <= 0 for seconds in clip_durations_sec)
+        ):
+            raise ValueError("Mỗi clip cần một thời lượng lớn hơn 0 giây.")
+        durations = clip_durations_sec or [p.duration_sec for p in probes]
 
         target_w = int(width or self.config.video.default_width)
         target_h = int(height or self.config.video.default_height)
@@ -914,7 +921,7 @@ class VideoOps:
             else max(0.0, float(crossfade_sec))
         )
 
-        min_dur = min(p.duration_sec for p in probes)
+        min_dur = min(durations)
         if len(probes) < 2:
             xfade = 0.0
         elif xfade > 0 and xfade >= (min_dur * 0.45):
@@ -927,7 +934,9 @@ class VideoOps:
         logo_file = Path(watermark_logo_path) if (watermark_logo_path and Path(watermark_logo_path).exists()) else None
         ass_file = Path(ass_subtitle_path) if (ass_subtitle_path and Path(ass_subtitle_path).exists()) else None
 
-        all_have_audio = all(p.has_audio for p in probes)
+        use_input_audio = (
+            any(p.has_audio for p in probes) if clip_durations_sec else all(p.has_audio for p in probes)
+        )
         dest = Path(output_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -949,11 +958,14 @@ class VideoOps:
             next_input_idx += 1
 
         filters: list[str] = []
-        for i in range(len(probes)):
+        for i, p in enumerate(probes):
+            seconds = durations[i]
+            timing = f"setpts=(PTS-STARTPTS)*{seconds / p.duration_sec:.8f}," if clip_durations_sec else ""
+            limit = f"tpad=stop_mode=clone:stop_duration={seconds},trim=duration={seconds}," if clip_durations_sec else ""
             filters.append(
                 f"[{i}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
                 f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                f"fps={target_fps},format=yuv420p,settb=AVTB[v{i}]"
+                f"{timing}fps={target_fps},{limit}format=yuv420p,settb=AVTB[v{i}]"
             )
 
         n = len(probes)
@@ -964,7 +976,7 @@ class VideoOps:
             filters.append(f"{v_inputs}concat=n={n}:v=1:a=0[vcat]")
             v_out_label = "[vcat]"
         else:
-            cum_duration = probes[0].duration_sec
+            cum_duration = durations[0]
             prev_label = "[v0]"
             clean_tr = transition_style if transition_style in TRANSITION_CATALOG else "fade"
             for i in range(1, n):
@@ -978,7 +990,7 @@ class VideoOps:
                 filters.append(
                     f"{prev_label}[v{i}]xfade=transition={tr_name}:duration={xfade:.3f}:offset={offset:.3f}{out_lbl}"
                 )
-                cum_duration = offset + probes[i].duration_sec
+                cum_duration = offset + durations[i]
                 prev_label = out_lbl
             v_out_label = prev_label
 
@@ -1011,18 +1023,33 @@ class VideoOps:
 
         # [07] Audio Pipeline with Sidechain Auto-Ducking BGM
         a_out_label: str | None = None
-        if all_have_audio:
+        if use_input_audio:
+            audio_inputs = [f"[{i}:a]" for i in range(n)]
+            if clip_durations_sec:
+                audio_inputs = [f"[a{i}]" for i in range(n)]
+                for i, p in enumerate(probes):
+                    seconds = durations[i]
+                    if not p.has_audio:
+                        filters.append(f"anullsrc=r=48000:cl=stereo:d={seconds}[a{i}]")
+                        continue
+                    speed = p.duration_sec / seconds
+                    count = max(1, math.ceil(abs(math.log2(speed))))
+                    tempo = ",".join([f"atempo={speed ** (1 / count):.8f}"] * count)
+                    filters.append(
+                        f"[{i}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
+                        f"{tempo},apad,atrim=duration={seconds}[a{i}]"
+                    )
             if n == 1:
-                clip_audio_lbl = "[0:a]"
+                clip_audio_lbl = audio_inputs[0]
             elif xfade <= 0.001:
-                a_inputs = "".join(f"[{i}:a]" for i in range(n))
+                a_inputs = "".join(audio_inputs)
                 filters.append(f"{a_inputs}concat=n={n}:v=0:a=1[acat]")
                 clip_audio_lbl = "[acat]"
             else:
-                prev_a = "[0:a]"
+                prev_a = audio_inputs[0]
                 for i in range(1, n):
                     out_a = f"[ax{i}]"
-                    filters.append(f"{prev_a}[{i}:a]acrossfade=d={xfade:.3f}{out_a}")
+                    filters.append(f"{prev_a}{audio_inputs[i]}acrossfade=d={xfade:.3f}{out_a}")
                     prev_a = out_a
                 clip_audio_lbl = prev_a
 
@@ -1054,7 +1081,7 @@ class VideoOps:
 
         if a_out_label is not None:
             cmd.extend(["-map", a_out_label, "-c:a", "aac", "-b:a", "192k"])
-            if bgm_input_idx is not None and not all_have_audio:
+            if bgm_input_idx is not None and not use_input_audio:
                 cmd.append("-shortest")
         else:
             cmd.append("-an")

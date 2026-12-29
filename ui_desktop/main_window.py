@@ -21,6 +21,7 @@ from core.context import StudioContext
 from ui_desktop.accounts_tab import AccountsTab
 from ui_desktop.async_runner import AsyncioEngineRunner
 from ui_desktop.characters_tab import CharactersTab
+from ui_desktop.film_tab import FilmTab
 from ui_desktop.gallery_tab import GalleryTab
 from ui_desktop.hardware_dialog import HardwareReadinessDialog
 from ui_desktop.icons import svg_icon, svg_pixmap
@@ -57,6 +58,12 @@ PAGE_META = [
     ("sliders", "Cài Đặt & Mạng VPN", "Bắt buộc VPN ngoài VN", "Cài Đặt & Kiểm Soát Mạng VPN"),
 ]
 
+FILM_PAGES = [
+    ("film", "Tạo phim", "Ảnh, Codex và Muse", "Dựng phim từ ảnh"),
+    ("users", "Tài khoản Muse", "Phiên đăng nhập", "Tài khoản Muse"),
+    ("sliders", "Cài đặt", "Mạng và nơi lưu", "Cài đặt Muse"),
+]
+
 PROVIDER_SHORT_VI = {
     "any_vpn": "MỌI VPN",
     "hma_app": "HMA VPN",
@@ -84,10 +91,13 @@ class MainWindow(QMainWindow):
         runner: AsyncioEngineRunner,
         *,
         enable_startup_hw_popup: bool = True,
+        film_only: bool = False,
     ) -> None:
         super().__init__()
         self.ctx = ctx
         self.runner = runner
+        self._film_only = film_only
+        self._pages = FILM_PAGES if film_only else PAGE_META
         self._vpn_gate_probe_inflight: bool = False
         self._vpn_gate_recheck_queued: bool = False
         self._startup_post_unlock_done: bool = False
@@ -95,7 +105,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Muse Studio Pro — Phần Mềm Sản Xuất Video AI Đa Tài Khoản")
         self.resize(1460, 900)
-        self.setMinimumSize(1240, 760)
+        self.setMinimumSize(*(1050, 700) if film_only else (1240, 760))
         self.setStyleSheet(STUDIO_STYLESHEET)
 
         self._root_gate_stack = QStackedWidget()
@@ -117,7 +127,7 @@ class MainWindow(QMainWindow):
         # ==============================================================
         sidebar = QFrame()
         sidebar.setObjectName("SidebarRail")
-        sidebar.setFixedWidth(238)
+        sidebar.setFixedWidth(193 if film_only else 238)
         sb_lay = QVBoxLayout(sidebar)
         sb_lay.setContentsMargins(14, 16, 14, 14)
         sb_lay.setSpacing(8)
@@ -140,7 +150,8 @@ class MainWindow(QMainWindow):
         b_ver = QLabel("BẢN THƯƠNG MẠI CAO CẤP")
         b_ver.setStyleSheet("color: #818CF8; font-size: 10px; font-weight: 700; letter-spacing: 0.4px;")
         brand_txt.addWidget(b_name)
-        brand_txt.addWidget(b_ver)
+        if not film_only:
+            brand_txt.addWidget(b_ver)
         brand_row.addWidget(logo_box)
         brand_row.addLayout(brand_txt, 1)
         sb_lay.addLayout(brand_row)
@@ -148,13 +159,14 @@ class MainWindow(QMainWindow):
 
         nav_sect = QLabel("DANH MỤC CHỨC NĂNG")
         nav_sect.setStyleSheet("color: #475569; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; padding-left: 4px;")
-        sb_lay.addWidget(nav_sect)
+        if not film_only:
+            sb_lay.addWidget(nav_sect)
 
         self._nav_buttons: list[SidebarNavButton] = []
         self._btn_group = QButtonGroup(self)
         self._btn_group.setExclusive(True)
 
-        for idx, (ic_name, title, sub, _hdr) in enumerate(PAGE_META):
+        for idx, (ic_name, title, sub, _hdr) in enumerate(self._pages):
             nbtn = SidebarNavButton(ic_name, title, sub)
             self._btn_group.addButton(nbtn, idx)
             self._nav_buttons.append(nbtn)
@@ -167,7 +179,8 @@ class MainWindow(QMainWindow):
             "Mở Kho Tuyệt Kỹ Video AI tổng hợp từ GitHub & diễn đàn (16+ Skill, 16 Đạo Diễn, Bác Sĩ Prompt, Mổ Xẻ Video Viral, FPV)"
         )
         self.sidebar_skills_btn.clicked.connect(self._open_skills_hub_from_sidebar)
-        sb_lay.addWidget(self.sidebar_skills_btn)
+        if not film_only:
+            sb_lay.addWidget(self.sidebar_skills_btn)
 
         sb_lay.addStretch(1)
 
@@ -197,7 +210,8 @@ class MainWindow(QMainWindow):
         self.hw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hw_btn.clicked.connect(self._open_hardware_dialog)
         hw_lay.addWidget(self.hw_btn)
-        sb_lay.addWidget(hw_card)
+        if not film_only:
+            sb_lay.addWidget(hw_card)
 
         shell.addWidget(sidebar)
 
@@ -218,7 +232,7 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(18, 8, 18, 8)
         hl.setSpacing(6)
 
-        self.page_heading_lbl = QLabel(PAGE_META[0][3])
+        self.page_heading_lbl = QLabel(self._pages[0][3])
         self.page_heading_lbl.setObjectName("PageTitle")
         hl.addWidget(self.page_heading_lbl)
         hl.addStretch()
@@ -238,12 +252,14 @@ class MainWindow(QMainWindow):
         self.sched_btn.clicked.connect(self._toggle_scheduler)
 
         hl.addWidget(self.mock_badge)
-        hl.addWidget(self.net_badge)
-        hl.addWidget(self.ip_badge)
-        hl.addWidget(self.ks_badge)
+        if not film_only:
+            hl.addWidget(self.net_badge)
+            hl.addWidget(self.ip_badge)
+            hl.addWidget(self.ks_badge)
         hl.addWidget(self.quota_badge)
         hl.addWidget(self.sched_badge)
-        hl.addWidget(check_ip_btn)
+        if not film_only:
+            hl.addWidget(check_ip_btn)
         hl.addWidget(self.sched_btn)
         right_lay.addWidget(header)
 
@@ -270,36 +286,35 @@ class MainWindow(QMainWindow):
         # Stacked Pages Container
         self.tabs = _SidebarStackAdapter(self._nav_buttons)
         self.accounts_tab = AccountsTab(self.ctx, self.runner, self.show_status)
-        self.gallery_tab = GalleryTab(
-            self.ctx,
-            self.runner,
-            self.show_status,
-            on_output_dir_changed=self._sync_output_dir_views,
-        )
-        self.studio_tab = StudioTab(
-            self.ctx,
-            self.runner,
-            self.show_status,
-            on_open_gallery_project=self._open_project_in_gallery,
-            on_output_dir_changed=self._sync_output_dir_views,
-        )
-        self.characters_tab = CharactersTab(
-            self.ctx,
-            self.runner,
-            self.show_status,
-            on_characters_changed=self.studio_tab.reload_characters,
-        )
         self.settings_tab = SettingsTab(
             self.ctx,
             self.runner,
             self.show_status,
             on_hardware_refresh=self._on_settings_saved,
+            film_only=film_only,
         )
-
-        self.tabs.addWidget(self.accounts_tab)
-        self.tabs.addWidget(self.characters_tab)
-        self.tabs.addWidget(self.studio_tab)
-        self.tabs.addWidget(self.gallery_tab)
+        if film_only:
+            self.film_tab = FilmTab(self.ctx, self.runner, self.show_status)
+            self.tabs.addWidget(self.film_tab)
+            self.tabs.addWidget(self.accounts_tab)
+        else:
+            self.gallery_tab = GalleryTab(
+                self.ctx, self.runner, self.show_status,
+                on_output_dir_changed=self._sync_output_dir_views,
+            )
+            self.studio_tab = StudioTab(
+                self.ctx, self.runner, self.show_status,
+                on_open_gallery_project=self._open_project_in_gallery,
+                on_output_dir_changed=self._sync_output_dir_views,
+            )
+            self.characters_tab = CharactersTab(
+                self.ctx, self.runner, self.show_status,
+                on_characters_changed=self.studio_tab.reload_characters,
+            )
+            self.tabs.addWidget(self.accounts_tab)
+            self.tabs.addWidget(self.characters_tab)
+            self.tabs.addWidget(self.studio_tab)
+            self.tabs.addWidget(self.gallery_tab)
         self.tabs.addWidget(self.settings_tab)
 
         self._btn_group.idClicked.connect(self.tabs.setCurrentIndex)
@@ -485,7 +500,8 @@ class MainWindow(QMainWindow):
             return
         self._startup_post_unlock_done = True
         if (
-            self.ctx.config.ai.show_hardware_warning_on_startup
+            not self._film_only
+            and self.ctx.config.ai.show_hardware_warning_on_startup
             and self.ctx.hardware_report.has_warnings
         ):
             QTimer.singleShot(350, self._open_hardware_dialog)
@@ -601,6 +617,8 @@ class MainWindow(QMainWindow):
         self.studio_tab.open_skills_hub(initial_tab=0)
 
     def refresh_hardware_banner(self) -> None:
+        if self._film_only:
+            return
         rep = self.ctx.hardware_report
         ok_cnt = sum(1 for f in rep.features if f.status in ("READY", "FALLBACK"))
         limited_cnt = sum(1 for f in rep.features if f.status == "LIMITED")
@@ -624,8 +642,17 @@ class MainWindow(QMainWindow):
         self.hw_btn.style().polish(self.hw_btn)
 
     def _on_tab_changed(self, index: int) -> None:
-        if 0 <= index < len(PAGE_META):
-            self.page_heading_lbl.setText(PAGE_META[index][3])
+        if 0 <= index < len(self._pages):
+            self.page_heading_lbl.setText(self._pages[index][3])
+        if self._film_only:
+            if index == 0:
+                self.film_tab.refresh()
+            elif index == 1:
+                self.accounts_tab.refresh_data(force=True)
+            elif index == 2:
+                self.settings_tab.refresh_hma_status()
+                self.settings_tab.refresh_logs()
+            return
         if index == 0:
             self.accounts_tab.refresh_data(force=True)
         elif index == 1:
@@ -669,6 +696,9 @@ class MainWindow(QMainWindow):
         if self.ctx.scheduler.state in ("running", "paused_waiting_quota"):
             self.ctx.scheduler.pause()
             self.show_status("Đã tạm dừng hàng đợi tạo video.")
+        elif self._film_only:
+            self.tabs.setCurrentIndex(0)
+            self.film_tab.resume()
         else:
             self.runner.submit(
                 self._start_scheduler_async(),
@@ -737,6 +767,13 @@ class MainWindow(QMainWindow):
     def _tick_refresh(self) -> None:
         self.refresh_header()
         idx = self.tabs.currentIndex()
+        if self._film_only:
+            self.film_tab.refresh()
+            if idx == 1:
+                self.accounts_tab.refresh_data(force=False)
+            elif idx == 2:
+                self.settings_tab.refresh_logs()
+            return
         if idx == 0:
             self.accounts_tab.refresh_data(force=False)
         elif idx == 2:
@@ -749,8 +786,11 @@ class MainWindow(QMainWindow):
         self.gallery_tab.select_project(project_name)
 
     def _sync_output_dir_views(self) -> None:
-        self.studio_tab.refresh_output_folder_bar()
-        self.gallery_tab.refresh_output_path_label()
+        if self._film_only:
+            self.film_tab.reload_projects()
+        else:
+            self.studio_tab.refresh_output_folder_bar()
+            self.gallery_tab.refresh_output_path_label()
         self.settings_tab.refresh_output_dir_field()
 
     def _on_settings_saved(self) -> None:
@@ -760,10 +800,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._timer.stop()
         self._gate_timer.stop()
-        try:
-            self.studio_tab.video_dock.hide_dock()
-        except Exception:
-            pass
+        if not self._film_only:
+            try:
+                self.studio_tab.video_dock.hide_dock()
+            except Exception:
+                pass
         try:
             self.runner.run_blocking(self.ctx.shutdown(), timeout=8.0)
         except Exception:

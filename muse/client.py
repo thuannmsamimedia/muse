@@ -1760,6 +1760,9 @@ class MuseClient:
         *,
         title: str = "Storyboard",
         seed: int | None = None,
+        reference_images: list[ReferenceAttachmentSpec] | None = None,
+        aspect_mode: str | None = None,
+        allow_placeholder: bool = True,
     ) -> Path:
         """
         Feature [09]: Generate a static Storyboard preview keyframe image before committing
@@ -1768,6 +1771,13 @@ class MuseClient:
         await self.vpn.ensure_safe_exit(account=account)
         target = Path(dest_path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        references = list(reference_images or [])
+        attachment_files = [ref.path for ref in references]
+        sb_prompt = compile_muse_image_prompt(
+            prompt,
+            attachments=references,
+            aspect_mode=aspect_mode or self.config.video.aspect_mode or "16:9",
+        )
 
         if self.config.use_mock_muse:
             await asyncio.sleep(self.config.muse.mock_delay_sec)
@@ -1780,10 +1790,6 @@ class MuseClient:
             if cookies.get("hatch_sess"):
                 try:
                     proxy_url = self.vpn.resolve_account_proxy_url(account)
-                    sb_prompt = compile_muse_image_prompt(
-                        prompt,
-                        aspect_mode=self.config.video.aspect_mode or "16:9",
-                    )
                     res = await self.noise_pool.execute_on_account(
                         account.id,
                         cookies,
@@ -1791,13 +1797,14 @@ class MuseClient:
                         sb_prompt,
                         expect="image",
                         timeout_sec=110.0,
+                        **({"reference_files": attachment_files} if attachment_files else {}),
                     )
                     raw_img = res.get("data") or b""
                     if raw_img:
                         arr = np.frombuffer(raw_img, dtype=np.uint8)
                         decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                         if decoded is not None:
-                            cv2.imwrite(str(target), decoded)
+                            target.write_bytes(cv2.imencode(".png", decoded)[1].tobytes())
                             return target
                 except ConfidentialVmUnsupportedError:
                     pass
@@ -1815,12 +1822,6 @@ class MuseClient:
             headless=True,
         )
         base_url = self.config.muse.base_url.rstrip("/")
-        clean_prompt = " ".join(line.strip() for line in prompt.splitlines() if line.strip())
-        sb_directive = (
-            "Generate a single 16:9 widescreen cinematic storyboard keyframe image "
-            f"(static image only, do not animate): {clean_prompt}"
-        )
-
         async with self._patchright_sem, self.auth.get_profile_lock(account.id):
             async with async_playwright() as pw:
                 context = await pw.chromium.launch_persistent_context(**ctx_opts)
@@ -1830,6 +1831,13 @@ class MuseClient:
                     await page.goto(f"{base_url}/", wait_until="domcontentloaded", timeout=60000)
                     composer = await self._ensure_live_composer_ready(context, page, account)
 
+                    if attachment_files:
+                        file_input = page.locator("input[type='file']").first
+                        if await file_input.count() == 0:
+                            raise MuseTransientError("Không tìm thấy ô đính kèm ảnh trên Muse.ai")
+                        await file_input.set_input_files(attachment_files)
+                        await page.wait_for_timeout(3000)
+
                     img_sel = (
                         '[data-testid*="image" i] img, '
                         '[data-testid*="attachment" i] img, '
@@ -1837,9 +1845,12 @@ class MuseClient:
                         'main img[src^="https://"]'
                     )
                     prev_imgs = await page.locator(img_sel).count()
+                    original_sources = await page.locator(img_sel).evaluate_all(
+                        "images => images.map(img => img.currentSrc || img.src)"
+                    )
 
                     await composer.click()
-                    await composer.fill(sb_directive)
+                    await composer.fill(sb_prompt + " Return the generated image, not an explanation.")
                     await page.wait_for_timeout(350)
                     await page.keyboard.press("Enter")
 
@@ -1849,9 +1860,10 @@ class MuseClient:
                         if cur_imgs > prev_imgs:
                             await page.wait_for_timeout(1000)
                             b64_img = await page.evaluate(
-                                """async (sel) => {
+                                """async ({sel, original}) => {
                                     const imgs = Array.from(document.querySelectorAll(sel))
-                                        .filter(i => (i.naturalWidth || i.width || 0) >= 256);
+                                        .filter(i => (i.naturalWidth || i.width || 0) >= 256
+                                            && !original.includes(i.currentSrc || i.src));
                                     const img = imgs[imgs.length - 1];
                                     if (!img) return null;
                                     const s = img.currentSrc || img.src;
@@ -1868,18 +1880,19 @@ class MuseClient:
                                     }
                                     return btoa(parts.join(''));
                                 }""",
-                                img_sel,
+                                {"sel": img_sel, "original": original_sources},
                             )
                             if b64_img:
                                 raw_img = base64.b64decode(b64_img)
                                 arr = np.frombuffer(raw_img, dtype=np.uint8)
                                 decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                                 if decoded is not None:
-                                    cv2.imwrite(str(target), decoded)
+                                    target.write_bytes(cv2.imencode(".png", decoded)[1].tobytes())
                                     return target
-                                target.write_bytes(raw_img)
-                                return target
-                except (MuseAuthError, MuseCaptchaError, KillSwitchError):
+                                if allow_placeholder:
+                                    target.write_bytes(raw_img)
+                                    return target
+                except (MuseAuthError, MuseCaptchaError, MuseQuotaError, MusePolicyError, KillSwitchError):
                     raise
                 except Exception as exc:
                     logger.warning("Live storyboard fallback canvas used on %s: %s", account.email, exc)
@@ -1889,6 +1902,8 @@ class MuseClient:
                     except Exception:
                         pass
 
+        if not allow_placeholder:
+            raise MuseTransientError("Muse chưa trả ảnh phân cảnh. Bấm Chạy tiếp để thử lại từ cảnh này.")
         self._render_fallback_storyboard_png(target, prompt, title=title, seed=seed)
         return target
 
@@ -1939,7 +1954,7 @@ class MuseClient:
                 1,
                 cv2.LINE_AA,
             )
-        cv2.imwrite(str(target), img)
+        target.write_bytes(cv2.imencode(".png", img)[1].tobytes())
 
     # ------------------------------------------------------------------
     # Mock Triggers & Real H.264 MP4 Synthesizer

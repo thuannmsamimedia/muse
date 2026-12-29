@@ -79,6 +79,7 @@ class JobScheduler:
         self._dispatcher_task: asyncio.Task[None] | None = None
         self._wake_event = asyncio.Event()
         self._notified_projects: set[str] = set()
+        self._project_scope: set[str] | None = None
 
     @property
     def active_count(self) -> int:
@@ -138,10 +139,16 @@ class JobScheduler:
             )
         return {"resumed": resumed, "requeued": requeued}
 
-    def start(self) -> None:
+    def start(self, project_name: str | None = None) -> None:
         self._loop = asyncio.get_running_loop()
         if self.state == "stopped":
             self.recover_inflight_jobs()
+        if project_name is None:
+            self._project_scope = None
+        elif self._project_scope is None or self.state == "stopped":
+            self._project_scope = {project_name}
+        else:
+            self._project_scope.add(project_name)
         self.state = "running"
         self.last_block_reason = ""
         self._signal_wake()
@@ -271,10 +278,16 @@ class JobScheduler:
         finally:
             self._wake_event.clear()
 
+    def _job_select(self):
+        query = select(Job)
+        if self._project_scope is not None:
+            query = query.where(Job.project_name.in_(self._project_scope))
+        return query
+
     async def _has_runnable_jobs(self) -> bool:
         with self.db.session() as sess:
             candidates = sess.exec(
-                select(Job)
+                self._job_select()
                 .where(Job.status.in_(["queued", "submitted"]))  # type: ignore[attr-defined]
                 .order_by(Job.scene_order, Job.id)
             ).all()
@@ -318,7 +331,7 @@ class JobScheduler:
             # Priority 0: Self-heal any orphaned inflight row without remote_task_id whose worker exited unexpectedly
             with self.db.session() as sess:
                 orphans = sess.exec(
-                    select(Job).where(
+                    self._job_select().where(
                         Job.status.in_(["uploading", "submitted", "downloading"]),  # type: ignore[attr-defined]
                         Job.remote_task_id.is_(None),  # type: ignore[union-attr]
                     )
@@ -337,7 +350,7 @@ class JobScheduler:
             # Priority 1: Idempotent resume of already-submitted jobs (costs 0 extra credits!)
             with self.db.session() as sess:
                 resumable = sess.exec(
-                    select(Job)
+                    self._job_select()
                     .where(Job.status == "submitted", Job.remote_task_id.is_not(None))  # type: ignore[union-attr]
                     .order_by(Job.scene_order, Job.id)
                 ).all()
@@ -357,7 +370,7 @@ class JobScheduler:
             # Priority 2: Fresh queued jobs (respecting Auto-Chain scene ordering)
             with self.db.session() as sess:
                 queued = sess.exec(
-                    select(Job)
+                    self._job_select()
                     .where(Job.status == "queued")
                     .order_by(Job.scene_order, Job.created_at, Job.id)
                 ).all()
@@ -1019,58 +1032,6 @@ class JobScheduler:
                 logger.warning("Scene voice/lipsync post-step warning on job #%d: %s", job_id, exc)
 
         return best_clip, best_qa
-
-    async def generate_project_storyboards(
-        self,
-        project_name: str,
-        *,
-        lock_as_keyframes: bool = True,
-    ) -> list[Path]:
-        """
-        Feature [09]: Generate static Storyboard preview images for all scenes in `project_name`.
-        When `lock_as_keyframes=True`, sets Scene N's storyboard as its `first_frame_path` and
-        Scene N+1's storyboard as Scene N's `last_frame_path` for smooth First-to-Last Frame interpolation!
-        """
-        with self.db.session() as sess:
-            jobs = sess.exec(
-                select(Job).where(Job.project_name == project_name).order_by(Job.scene_order, Job.id)
-            ).all()
-        if not jobs:
-            return []
-
-        lease = await self.pool.acquire_account(allow_zero_credits=self.config.use_mock_muse)
-        if lease is None:
-            raise RuntimeError("Không có tài khoản sẵn sàng để tạo ảnh Storyboard")
-
-        safe_proj = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in project_name)
-        sb_dir = self.config.outputs_dir / safe_proj / "storyboards"
-        generated: list[Path] = []
-        try:
-            for j in jobs:
-                assert j.id is not None
-                req = await self._prepare_submit_request(j, lease.account)
-                dest = sb_dir / f"storyboard_scene_{j.scene_order:03d}.png"
-                img_p = await self.client.generate_storyboard_frame(
-                    lease.account,
-                    req.prompt,
-                    dest,
-                    title=f"{project_name} • Scene {j.scene_order}",
-                    seed=req.seed,
-                )
-                generated.append(img_p)
-                self._update_job(
-                    j.id,
-                    storyboard_path=str(img_p),
-                    **({"first_frame_path": str(img_p)} if lock_as_keyframes else {}),
-                )
-
-            if lock_as_keyframes and len(generated) >= 2:
-                for idx in range(len(jobs) - 1):
-                    if jobs[idx].id is not None:
-                        self._update_job(jobs[idx].id, last_frame_path=str(generated[idx + 1]))  # type: ignore[arg-type]
-        finally:
-            await lease.release()
-        return generated
 
     def _get_predecessor_output(self, project_name: str, scene_order: int) -> Path | None:
         with self.db.session() as sess:

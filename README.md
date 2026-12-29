@@ -1,11 +1,15 @@
 # Muse Studio Pro — Bộ Cài Đặt Chính Thức (Windows 10/11 & macOS Apple Silicon / Intel)
 
-Phần mềm sản xuất Video AI đa tài khoản tự động trên **Windows 10/11 (64-bit)** và **macOS (Apple Silicon M1 / M2 / M3 / M4 & Intel)**:
-- **Cổng khóa VPN ngoài Việt Nam bắt buộc (`any_vpn`):** Tự động nhận mọi VPN trên Windows & Mac (NordVPN, Surfshark, ExpressVPN, HMA, ProtonVPN, WireGuard, WARP+, Clash / ClashX, V2RayN / V2RayU, Surge, NekoBox...) — kết nối sang Singapore hoặc quốc gia bất kỳ ngoài Việt Nam tự mở khóa sau 4 giây.
-- **Tích chọn đa nhân vật & đa nguyên liệu (4–10 ảnh tham chiếu/cảnh):** Hộp tích chọn `@Nhân vật`, `#Đạo cụ`, `$Bối cảnh` và chế độ gộp nhiều ảnh rời vào chung 1 cảnh phim.
-- **Phân tải song song `1 cảnh = 1 tài khoản riêng` (12–50 luồng đồng thời):** Nạp 10–12 cảnh tự bốc 10–12 tài khoản khác nhau chạy và tải về cùng một đợt.
-- **Kho Tuyệt Kỹ Video AI Toàn Mạng (`v2.1.0`):** Tích hợp 16+ Skill sản xuất, 16 Ống kính Đạo diễn (`DirectorSKILL`), 12 Mồi câu Viral 2 giây đầu, Bác sĩ chẩn đoán & nâng cấp Prompt 5 tầng (`visual-skills` + Quy tắc trừ `I2V`), Mổ xẻ & Clone video `.MP4` (`video-prompt-reverse` ZNCC), Thiết kế lộ trình FPV điểm dừng `1..N`, nạp tệp `SKILL.md` cộng đồng và hậu kỳ màu phim nhựa Kodak 35mm chuẩn phát sóng `BT.709`.
-- **Đồng bộ hạn mức thật `Limit 5h` & `Nuôi Phiên Dàn` + Tăng tốc phần cứng GPU (`h264_nvenc` trên Windows NVIDIA / `h264_videotoolbox` trên Apple Silicon).**
+## Tạo một phim bằng Muse
+
+1. Đăng nhập tài khoản trong **Tài khoản Muse**. Trên máy có Codex CLI, chạy `codex login` một lần nếu Codex chưa đăng nhập. Muse Studio gọi Codex ở chế độ không tương tác để viết kế hoạch cảnh. [Tài liệu Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode)
+2. Trong **Tạo phim**, chọn một ảnh đầu tiên. Ảnh này vừa mở phim vừa khóa nhân vật nếu bạn không thêm ảnh mẫu. Nhập hành động và các mốc thời gian, chọn khung ngang hoặc dọc rồi đặt số cảnh và tổng thời lượng. Ví dụ, 10 cảnh trong 60 giây có thể chia 0–18 giây rình mồi, 18–42 giây truy đuổi, 42–60 giây cho kết cảnh.
+3. Bấm **Tạo ảnh, video và ghép phim**. Codex xem ảnh, chia mốc thời gian và viết prompt riêng cho tư thế mở đầu, chuyển động của mỗi cảnh và khung kết phim. Muse gửi lại ảnh khóa trong mỗi lần tạo ảnh mới. Hai cảnh liên tục dùng chung ảnh cuối cảnh trước và ảnh đầu cảnh sau. Khi ghép, app căn độ dài clip theo thời lượng đã đặt.
+4. Sau khi đã tải đủ clip, app ghép chúng theo thứ tự cảnh. Bấm **Xem phim đã ghép** hoặc **Mở thư mục**. Nếu kết nối bị ngắt, chọn dự án và bấm **Chạy tiếp**. Các ảnh và clip đã lưu được dùng lại.
+
+Ảnh khóa rõ, cùng một ngoại hình và trang phục sẽ giúp Muse giữ nhân vật nhất quán hơn. Chọn một động tác chính cho mỗi cảnh giúp dễ nhận ra chuyển động thật của chủ thể. Kết quả vẫn phụ thuộc vào Muse và hạn mức tài khoản.
+
+Chạy trên **Windows 10/11 (64-bit)** và **macOS (Apple Silicon / Intel)**. Phần **Cài đặt** quản lý kết nối và thư mục xuất phim. Phần **Tài khoản Muse** quản lý đăng nhập và hạn mức của các tài khoản chạy cảnh.
 
 ---
 

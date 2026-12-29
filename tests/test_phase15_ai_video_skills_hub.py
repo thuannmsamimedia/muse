@@ -12,7 +12,6 @@ from sqlmodel import select
 
 from core.context import StudioContext
 from core.database import Job
-from engine.templates_library import COMMERCIAL_TEMPLATES
 from engine.video_reverse_skill import VideoReverseEngine
 from engine.video_skills_hub import FpvRouteSpec, VideoSkillsHub
 from ui_desktop.async_runner import AsyncioEngineRunner
@@ -58,7 +57,6 @@ def _make_two_shot_test_video_with_flash(video_path: Path) -> Path:
 
 def test_prompt_doctor_fixes_conflicts_contradictions_and_i2v_subtraction(tmp_path: Path) -> None:
     hub = VideoSkillsHub(tmp_path / "custom_skills")
-    assert len(COMMERCIAL_TEMPLATES) >= 20
 
     # 1. T2V audit with compound camera conflict + weather contradiction + Vietnamese prose + @tag
     raw_t2v = (

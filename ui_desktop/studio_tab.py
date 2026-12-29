@@ -43,7 +43,6 @@ from engine.camera_presets import (
     CameraPresetConfig,
 )
 from engine.importers import SAMPLE_CSV_CONTENT, import_jobs_from_tabular_bytes
-from engine.templates_library import COMMERCIAL_TEMPLATES
 from engine.video_skills_hub import DIRECTOR_LENS_OVERLAYS, VIRAL_HOOK_PATTERNS
 from ui_desktop.async_runner import AsyncioEngineRunner
 from ui_desktop.icons import svg_icon, svg_pixmap
@@ -86,10 +85,9 @@ ALL_PROJECTS_LABEL = "Tất cả dự án"
 
 class StudioTab(QWidget):
     """
-    100% Vietnamese Split-Workspace Video Creation Studio featuring 3 dedicated modes:
+    100% Vietnamese Split-Workspace Video Creation Studio featuring two manual modes:
       0. Văn Bản → Video (Prompt-to-Video: single or multi-line batch + optional auto-chain)
       1. Hình Ảnh → Video (Image-to-Video: First/Last frame thumbnail cards + multi-image batch)
-      2. AI Tự Dựng Phim (AI Storyboard Director + 12 Commercial Templates)
     """
 
     def __init__(
@@ -120,7 +118,7 @@ class StudioTab(QWidget):
         root.setSpacing(14)
 
         # ==============================================================
-        # Left Panel (432px): 3-Mode Video Creation Inspector
+        # Left Panel (432px): Video Creation Inspector
         # ==============================================================
         inspector = QFrame()
         inspector.setObjectName("Card")
@@ -129,7 +127,7 @@ class StudioTab(QWidget):
         il.setContentsMargins(15, 14, 15, 14)
         il.setSpacing(9)
 
-        # 3-Way Creation Mode Switcher
+        # Creation Mode Switcher
         seg_frame = QFrame()
         seg_frame.setObjectName("SubCard")
         seg_lay = QHBoxLayout(seg_frame)
@@ -138,8 +136,7 @@ class StudioTab(QWidget):
 
         self.btn_mode_t2v = QPushButton("Văn Bản → Video")
         self.btn_mode_i2v = QPushButton("Hình Ảnh → Video")
-        self.btn_mode_agent = QPushButton("AI Tự Dựng Phim")
-        self._mode_buttons = (self.btn_mode_t2v, self.btn_mode_i2v, self.btn_mode_agent)
+        self._mode_buttons = (self.btn_mode_t2v, self.btn_mode_i2v)
 
         self._mode_grp = QButtonGroup(self)
         self._mode_grp.setExclusive(True)
@@ -341,7 +338,7 @@ class StudioTab(QWidget):
         sk_lay.addLayout(sk_combos)
         il.addWidget(sk_box)
 
-        # Stacked Sub-Panels (0 = Văn Bản → Video, 1 = Hình Ảnh → Video, 2 = AI Tự Dựng Phim)
+        # Stacked Text-to-Video and Image-to-Video panels
         self.inspector_stack = QStackedWidget()
 
         # ==============================================================
@@ -528,57 +525,6 @@ class StudioTab(QWidget):
         pil.addLayout(i2v_act)
 
         self.inspector_stack.addWidget(p_i2v)
-
-        # ==============================================================
-        # Sub-Panel 2: AI Tự Dựng Phim (AI Video Agent + 12 Templates)
-        # ==============================================================
-        p_agent = QWidget()
-        pal = QVBoxLayout(p_agent)
-        pal.setContentsMargins(0, 2, 0, 0)
-        pal.setSpacing(8)
-
-        tpl_row = QGridLayout()
-        tpl_row.setHorizontalSpacing(8)
-        ltpl = QLabel("KHUÔN MẪU KỊCH BẢN THƯƠNG MẠI")
-        ltpl.setObjectName("FieldLabel")
-        lcnt = QLabel("SỐ CẢNH")
-        lcnt.setObjectName("FieldLabel")
-        self.tpl_combo = QComboBox()
-        for tpl in COMMERCIAL_TEMPLATES:
-            self.tpl_combo.addItem(tpl.title, tpl.template_id)
-        self.ag_scenes_spin = QSpinBox()
-        self.ag_scenes_spin.setRange(2, 10)
-        self.ag_scenes_spin.setValue(4)
-        tpl_row.addWidget(ltpl, 0, 0)
-        tpl_row.addWidget(lcnt, 0, 1)
-        tpl_row.addWidget(self.tpl_combo, 1, 0)
-        tpl_row.addWidget(self.ag_scenes_spin, 1, 1)
-        tpl_row.setColumnStretch(0, 4)
-        tpl_row.setColumnStretch(1, 1)
-        pal.addLayout(tpl_row)
-
-        lbrief = QLabel("MÔ TẢ NGẮN Ý TƯỞNG HOẶC SẢN PHẨM CẦN LÀM PHIM")
-        lbrief.setObjectName("FieldLabel")
-        self.brief_edit = QPlainTextEdit()
-        self.brief_edit.setPlaceholderText(
-            "Chỉ cần gõ ý tưởng ngắn bằng tiếng Việt, AI sẽ tự viết từng cảnh quay & lời thoại:\n"
-            "VD: Tinh chất dưỡng sáng da mờ thâm sau 7 ngày, thấm nhanh cho da dầu..."
-        )
-        self.brief_edit.setMinimumHeight(105)
-        pal.addWidget(lbrief)
-        pal.addWidget(self.brief_edit, 1)
-
-        btn_agent_gen = icon_btn("AI Tự Viết Kịch Bản && Đẩy Hàng Đợi", "sparkles", variant="primary")
-        btn_agent_gen.setMinimumHeight(38)
-        btn_agent_gen.clicked.connect(self._run_video_agent)
-
-        btn_sb_preview = icon_btn("Tạo Bộ Ảnh Xem Trước Khóa Đầu–Cuối", "camera", variant="teal", icon_color="#22D3EE")
-        btn_sb_preview.setMinimumHeight(35)
-        btn_sb_preview.clicked.connect(self._generate_storyboards)
-
-        pal.addWidget(btn_agent_gen)
-        pal.addWidget(btn_sb_preview)
-        self.inspector_stack.addWidget(p_agent)
 
         il.addWidget(self.inspector_stack, 1)
 
@@ -790,7 +736,7 @@ class StudioTab(QWidget):
         editor = (
             self.t2v_prompt_area
             if mode_idx == 0
-            else (self.i2v_prompt_area if mode_idx == 1 else self.brief_edit)
+            else self.i2v_prompt_area
         )
         raw = editor.toPlainText().strip()
         if not raw:
@@ -925,7 +871,7 @@ class StudioTab(QWidget):
         editor = (
             self.t2v_prompt_area
             if mode_idx == 0
-            else (self.i2v_prompt_area if mode_idx == 1 else self.brief_edit)
+            else self.i2v_prompt_area
         )
         editor.insertPlainText(snippet)
         editor.setFocus()
@@ -1304,90 +1250,6 @@ class StudioTab(QWidget):
         action_msg = "và bắt đầu tạo ngay" if start_now else "vào hàng đợi"
         self.notify(f"Đã thêm {count} video (Hình ảnh → Video) cho '{proj}' {action_msg}!")
         self.refresh_queue(force=True)
-
-    # ------------------------------------------------------------------
-    # Mode 2: AI Tự Dựng Phim (AI Storyboard Agent)
-    # ------------------------------------------------------------------
-    def _run_video_agent(self) -> None:
-        proj = self.ag_proj_edit.text().strip() or "Du_An_Video_01"
-        tpl_id = str(self.tpl_combo.currentData() or "affiliate_5scene")
-        brief = self.brief_edit.toPlainText().strip() or self.tpl_combo.currentText()
-        scene_cnt = int(self.ag_scenes_spin.value())
-        primary_id, extra_ids, c_tag, p_tag, e_tag = self._selected_ingredients()
-        voice_id = str(self.voice_combo.currentData() or "vi-VN-HoaiMyNeural")
-        takes = int(self.takes_spin.value())
-        lipsync = self.lipsync_chk.isChecked()
-
-        self.notify(f"Trợ lý AI đang dàn dựng {scene_cnt} phân cảnh cho '{proj}'...")
-
-        def _on_planned(scenes) -> None:
-            with self.ctx.db.session() as sess:
-                last = sess.exec(
-                    select(Job).where(Job.project_name == proj).order_by(Job.scene_order.desc())  # type: ignore[union-attr]
-                ).first()
-                base_ord = last.scene_order if last else 0
-
-                for sc in scenes:
-                    job = Job(
-                        project_name=proj,
-                        scene_order=base_ord + sc.scene_order,
-                        mode="chain" if not sc.is_broll else "char_ref",
-                        prompt=sc.prompt,
-                        character_id=primary_id,
-                        extra_ingredient_ids_json=json.dumps(extra_ids),
-                        narration_text=sc.narration_text,
-                        voice_id=voice_id,
-                        camera_preset_json=sc.camera_preset.to_json(),
-                        sfx_tag=sc.sfx_tag,
-                        is_broll=sc.is_broll,
-                        enable_lipsync=(lipsync and not sc.is_broll),
-                        takes_count=takes,
-                        status="queued",
-                    )
-                    sess.add(job)
-                sess.commit()
-
-            self._maybe_start_scheduler(True)
-            self.notify(f"Trợ lý AI đã tạo {len(scenes)} phân cảnh & bắt đầu chạy hàng đợi cho '{proj}'!")
-            self.filter_combo.setCurrentText(ALL_PROJECTS_LABEL)
-            self.refresh_queue(force=True)
-
-        self.runner.submit(
-            self.ctx.director_agent.generate_storyboard_plan(
-                brief,
-                scene_count=scene_cnt,
-                template_id=tpl_id,
-                character_tag=c_tag,
-                product_tag=p_tag,
-                env_tag=e_tag,
-                skill_id=str(self.skill_quick_combo.currentData() or "none"),
-                director_id=str(self.director_quick_combo.currentData() or "none"),
-                hook_id=str(self.hook_quick_combo.currentData() or "none"),
-            ),
-            on_success=_on_planned,
-            on_error=lambda e: QMessageBox.critical(self, "Lỗi Dựng Kịch Bản AI", str(e)),
-        )
-
-    def _generate_storyboards(self) -> None:
-        proj = self.filter_combo.currentText()
-        if proj == ALL_PROJECTS_LABEL:
-            proj = self.ag_proj_edit.text().strip()
-        if not proj:
-            QMessageBox.warning(self, "Chọn dự án", "Hãy chọn hoặc nhập tên dự án cần tạo bộ ảnh phác thảo.")
-            return
-        self.notify(f"Đang tạo bộ ảnh xem trước & khóa khung hình đầu–cuối cho '{proj}'...")
-        self.runner.submit(
-            self.ctx.scheduler.generate_project_storyboards(proj, lock_as_keyframes=True),
-            on_success=lambda paths: (
-                self.refresh_queue(force=True),
-                QMessageBox.information(
-                    self,
-                    "Đã Tạo & Khóa Ảnh Xem Trước",
-                    f"Đã sinh {len(paths)} ảnh phác thảo và khóa tự động cặp khung hình đầu–cuối cho '{proj}'!",
-                ),
-            ),
-            on_error=lambda e: QMessageBox.warning(self, "Lỗi Tạo Ảnh Phác Thảo", str(e)),
-        )
 
     # ------------------------------------------------------------------
     # CSV / Excel Batch & Queue Controls

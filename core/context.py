@@ -13,7 +13,6 @@ from core.vpn_manager import VpnManager
 from engine.account_pool import AccountPool
 from engine.audio_ops import AudioOps
 from engine.character_vault import CharacterVault
-from engine.director_agent import DirectorVideoAgent
 from engine.enhancer import VideoEnhancer
 from engine.lipsync_ops import LipSyncEngine
 from engine.local_api_server import LocalMuseApiServer
@@ -66,7 +65,6 @@ class StudioContext:
         self.audio_ops = AudioOps(self.config)
         self.skills_hub = VideoSkillsHub(self.config.custom_skills_dir)
         self.video_reverse = VideoReverseEngine()
-        self.director_agent = DirectorVideoAgent(self.config, skills_hub=self.skills_hub)
         self.enhancer = VideoEnhancer(self.config)
         self.lipsync_ops = LipSyncEngine(self.config)
         self.video_ops = VideoOps(self.config, db=self.db, audio_ops=self.audio_ops)

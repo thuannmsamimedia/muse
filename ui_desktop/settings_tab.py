@@ -44,6 +44,8 @@ class SettingsTab(QWidget):
         notify_cb,
         on_hardware_refresh=None,
         parent: QWidget | None = None,
+        *,
+        film_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -67,7 +69,7 @@ class SettingsTab(QWidget):
         ll.setContentsMargins(16, 15, 16, 15)
         ll.setSpacing(9)
 
-        lt = QLabel("Cấu Hình Hệ Thống, Trí Tuệ Nhân Tạo & Thương Hiệu")
+        lt = QLabel("Kết nối Muse và nơi lưu phim" if film_only else "Cấu Hình Hệ Thống, Trí Tuệ Nhân Tạo & Thương Hiệu")
         lt.setObjectName("SectionTitle")
         ll.addWidget(lt)
 
@@ -88,7 +90,8 @@ class SettingsTab(QWidget):
         chk_row.addWidget(self.nvenc_chk)
         chk_row.addWidget(self.trim_chk)
         chk_row.addStretch()
-        ll.addLayout(chk_row)
+        if not film_only:
+            ll.addLayout(chk_row)
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -203,18 +206,21 @@ class SettingsTab(QWidget):
         api_row.addWidget(btn_cp_api)
 
         form.addRow("Trang chủ Muse:", self.base_url_edit)
-        form.addRow("Cổng Muse2API:", api_row)
-        form.addRow("Điều phối:", sched_row)
-        form.addRow("AI Kịch bản:", llm_row)
-        form.addRow("Giọng đọc AI:", tts_row)
-        form.addRow("Nhép khẩu hình:", ls_row)
-        form.addRow("Đóng dấu Logo:", brand_row)
+        if film_only:
+            form.addRow("Cảnh chạy song song:", self.conc_spin)
+        else:
+            form.addRow("Cổng Muse2API:", api_row)
+            form.addRow("Điều phối:", sched_row)
+            form.addRow("AI Kịch bản:", llm_row)
+            form.addRow("Giọng đọc AI:", tts_row)
+            form.addRow("Nhép khẩu hình:", ls_row)
+            form.addRow("Đóng dấu Logo:", brand_row)
+            form.addRow("Báo Telegram:", tg_row)
         form.addRow("Nơi xuất video:", out_dir_row)
-        form.addRow("Báo Telegram:", tg_row)
         ll.addLayout(form)
 
         ll.addStretch(1)
-        save_cfg_btn = icon_btn("Lưu Toàn Bộ Cấu Hình Hệ Thống", "check", variant="primary")
+        save_cfg_btn = icon_btn("Lưu cài đặt" if film_only else "Lưu Toàn Bộ Cấu Hình Hệ Thống", "check", variant="primary")
         save_cfg_btn.setMinimumHeight(36)
         save_cfg_btn.clicked.connect(self._save_core_config)
         ll.addWidget(save_cfg_btn)

@@ -31,7 +31,7 @@ def run_desktop_app(smoke_test_ms: int = 0) -> int:
     ctx = StudioContext()
     runner.run_blocking(ctx.startup(auto_start_scheduler=False), timeout=20.0)
 
-    win = MainWindow(ctx, runner, enable_startup_hw_popup=(smoke_test_ms <= 0))
+    win = MainWindow(ctx, runner, enable_startup_hw_popup=(smoke_test_ms <= 0), film_only=True)
     win.show()
 
     if smoke_test_ms > 0:

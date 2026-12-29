@@ -15,7 +15,7 @@ from core.config import load_config
 from core.context import StudioContext
 from core.database import Account, CharacterAccountMap, Job
 from core.hardware_probe import evaluate_hardware_capabilities
-from engine.templates_library import COMMERCIAL_TEMPLATES
+from engine.camera_presets import CameraPresetConfig
 from ui_desktop.async_runner import AsyncioEngineRunner
 from ui_desktop.hardware_dialog import HardwareReadinessDialog
 from ui_desktop.main_window import MainWindow
@@ -71,11 +71,9 @@ def test_hardware_auditor_real_machine_vs_low_spec_upfront_warnings(tmp_path: Pa
     assert feat_map["[13]"].status == "READY"
 
 
-async def test_all_15_commercial_features_end_to_end_pipeline(tmp_path: Path) -> None:
+async def test_video_and_postproduction_pipeline_from_existing_scene_inputs(tmp_path: Path) -> None:
     """
-    End-to-End verification covering ALL 15 flagship features:
-      [01] DirectorVideoAgent plans multi-scene storyboard + Vietnamese narration
-      [11] Commercial Templates Library (12 templates)
+    End-to-end verification of video generation and post-production:
       [02] Director Camera Controls injected into visual prompts
       [03] Multi-Ingredient Vault (@character + #product + $environment) synced across accounts
       [09] Storyboard static preview & First-Last Keyframe lock
@@ -90,8 +88,6 @@ async def test_all_15_commercial_features_end_to_end_pipeline(tmp_path: Path) ->
       [14] High-resolution 60fps VideoEnhancer
       [15] Talking Lip-Sync 3-tier engine
     """
-    assert len(COMMERCIAL_TEMPLATES) >= 12
-
     ctx = StudioContext(tmp_path / "config.yaml")
     ctx.config.use_mock_muse = True
     ctx.config.muse.mock_delay_sec = 0.005
@@ -151,34 +147,35 @@ async def test_all_15_commercial_features_end_to_end_pipeline(tmp_path: Path) ->
         )
         assert (c_char.tag, c_prod.tag, c_env.tag) == ("@linh", "#serum_vitc", "$sun_studio")
 
-        # [01] & [11] Run AI Video Agent on Skincare template (3 scenes, including B-Roll [12])
-        plan = await ctx.director_agent.generate_storyboard_plan(
-            "Serum Vitamin C dưỡng sáng mờ thâm",
-            scene_count=3,
-            template_id="skincare_luxury",
-            character_tag=c_char.tag,
-            product_tag=c_prod.tag,
-            env_tag=c_env.tag,
-        )
-        assert len(plan) == 3
-        assert any(p.is_broll for p in plan)
-
+        plan = [
+            ("@linh lifts #serum_vitc in $sun_studio", "Linh giới thiệu tinh chất.", False),
+            ("Close-up of #serum_vitc on the counter", "", True),
+            ("@linh sets #serum_vitc down in $sun_studio", "Tinh chất dưỡng da buổi sáng.", False),
+        ]
+        sb_paths = []
+        for index in range(1, 4):
+            frame = tmp_path / f"input_frame_{index}.png"
+            frame.write_bytes(_make_png_bytes((80 * index, 200, 240)))
+            sb_paths.append(frame)
         extra_ids_json = json.dumps([c_prod.id, c_env.id])
         with ctx.db.session() as sess:
-            for sc in plan:
+            for index, (prompt, voice, is_broll) in enumerate(plan, 1):
+                frame = sb_paths[index - 1]
                 j = Job(
                     project_name="VitC_Campaign",
-                    scene_order=sc.scene_order,
-                    mode="chain" if not sc.is_broll else "char_ref",
-                    prompt=sc.prompt,
+                    scene_order=index,
+                    mode="chain" if not is_broll else "char_ref",
+                    prompt=prompt,
                     character_id=c_char.id,
                     extra_ingredient_ids_json=extra_ids_json,
-                    narration_text=sc.narration_text,
-                    camera_preset_json=sc.camera_preset.to_json(),
-                    sfx_tag=sc.sfx_tag,
-                    is_broll=sc.is_broll,
-                    enable_lipsync=(sc.scene_order == 1),  # [15] Enable Lip-Sync on Scene 1
-                    takes_count=2 if sc.scene_order == 1 else 1,  # [10] 2 Takes + Auto-QA on Scene 1
+                    narration_text=voice,
+                    camera_preset_json=CameraPresetConfig().to_json(),
+                    first_frame_path=str(frame),
+                    last_frame_path=str(sb_paths[index]) if index < len(sb_paths) else None,
+                    storyboard_path=str(frame),
+                    is_broll=is_broll,
+                    enable_lipsync=(index == 1),  # [15] Enable Lip-Sync on Scene 1
+                    takes_count=2 if index == 1 else 1,  # [10] 2 Takes + Auto-QA on Scene 1
                 )
                 sess.add(j)
             sess.commit()
@@ -190,10 +187,6 @@ async def test_all_15_commercial_features_end_to_end_pipeline(tmp_path: Path) ->
             ).one()
         assert ctx.video_ops.reorder_project_scene(first_job.id, +1) is True  # type: ignore[arg-type]
         assert ctx.video_ops.reorder_project_scene(first_job.id, -1) is True  # type: ignore[arg-type]
-
-        # [09] Generate static Storyboard preview images & lock First-Last Keyframes
-        sb_paths = await ctx.scheduler.generate_project_storyboards("VitC_Campaign", lock_as_keyframes=True)
-        assert len(sb_paths) == 3 and all(p.exists() for p in sb_paths)
 
         # Execute full multi-take, multi-ingredient, lip-sync & anti-glitch scheduler pipeline
         ctx.scheduler.start()
